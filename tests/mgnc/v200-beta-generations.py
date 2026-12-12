@@ -47,21 +47,19 @@ def verify(graph, payload, seed, output):
             print(role, name, flush=True)
             with (folder / (name + ".log")).open("wb") as log:
                 subprocess.run([sys.executable, "-B", ROOT / "tests/mgnc" / (name + ".py"), *args],
-                               check=True, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
+                               cwd=folder, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
 
-        run("v200-alpha-integers", "--compiler", current / COMPILER, "--output", folder / "integers")
+        # Assertion sites embed the input spelling in the ELF. Supply the same
+        # relative path from separate generation directories for a byte comparison.
+        run("v200-alpha-integers", "--compiler", current / COMPILER, "--output", "integers")
         run("v200-alpha-bootstrap", "--seed-payload", seed, "--beta-payload", current, "--output", folder / "migration")
         run("v200-alpha-commands", "--beta", "--payload", current)
         integers = json.loads((folder / "integers/results.json").read_bytes())
         migration = json.loads((folder / "migration/results.json").read_bytes())
         assert integers["complete"] and migration["complete"]
-        # The direct compiler prints the absolute input filename it was given.
-        # Compare only after rebasing that directory, retaining each raw log.
-        def diagnostic(row):
-            return bytes.fromhex(row["stderr_hex"]).replace(bytes(folder / "integers"), b"$INPUT")
         results[role] = {
             "integers": integers["fixtures"],
-            "observations": [(v["case"], v["exit"], v["stdout_hex"], diagnostic(v))
+            "observations": [(v["case"], v["exit"], v["stdout_hex"], v["stderr_hex"])
                              for v in integers["observations"]],
             "migration": [(v["case"], v["exit"], v["stdout"], v["stderr"])
                           for v in migration["cross_version"] if v["case"].startswith("beta-")],

@@ -168,6 +168,31 @@ def suite(payload):
                 assert any(r["range"]["start"] == {"line": 1, "character": 65} for r in param_refs), param_refs
                 source.write_bytes(MATRIX_SOURCE.replace("positive(1)", "positive(missing)").replace("\n", newline).encode())
                 assert error(peer.call("type.describe", point(2, 28))) == "analysis_incomplete"
+            # A direct field call folds its callee into the call node. The
+            # callable expression still ends before the opening parenthesis.
+            field_call = """namespace App;
+type Holder = product { handler: Function(Int): Bool; };
+let positive: Function(Int): Bool = function(value: Int): Bool { value > 0 };
+let holder: Holder = Holder { handler: positive, };
+let answer: Bool = holder->handler(1);
+template identity<T> = function(value: T): T { value };
+let same: Function(Int): Int = identity<Int>;
+let main: Function(List<String>): Int = function(args: List<String>): Int { 0 };
+"""
+            source.write_text(field_call)
+            for column, expected in ((19, "Holder"), (25, "Function(Int): Bool"), (26, "Function(Int): Bool"),
+                                     (27, "Function(Int): Bool"), (33, "Function(Int): Bool"),
+                                     (34, "Bool"), (35, "Int"), (36, "Bool")):
+                value = data(peer.call("type.describe", point(4, column)))["data"]["type"]
+                assert value == expected, (column, expected, value)
+            field = data(peer.call("symbol.definition", point(4, 27)))["data"]["symbol"]
+            assert field["name"] == "handler" and field["kind"] == "field"
+            assert error(peer.call("type.describe", point(5, 9))) == "not_found"
+            assert data(peer.call("type.describe", point(6, 31)))["data"]["type"] == "Function(Int): Int"
+            template = data(peer.call("symbol.find", {"name": "identity"}))["data"]["symbols"]
+            assert len(template) == 1 and template[0]["kind"] == "template"
+            assert template[0]["location"]["range"]["start"] == point(5, 9)["position"]
+            print("PASS MCP-04 callable field, template declaration and specialization", flush=True)
             shadow = ('namespace App;\n'
                       'let first: Function(): Int = function(): Int { let shared: Int = 1; shared };\n'
                       'let second: Function(): Int = function(): Int { let shared: Int = 2; shared };\n'

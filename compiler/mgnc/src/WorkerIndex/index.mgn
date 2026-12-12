@@ -47,6 +47,10 @@ let syntax:Function(State,Int,Parent,SyntaxForest,Int):Result<Bool,Diagnostic>=f
   let rule:Int=node->rule;
   branch when{rule==ruleTypeName||rule==ruleTypeApply||rule==ruleTypeFunction=>{
    branch when{!location("X",path,try extent(tree,id))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   branch when{node->start>=2=>{
+    let prior:Lexeme=try getToken(tree->source->tokens,node->start/2-1);
+    branch when{prior->text==":"&&!location("X",path,Span{start:prior->start,end:prior->end,line:prior->line,column:prior->column})=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   },else=>unit};
   },else=>unit};
   branch when{rule==ruleContractMethod=>{
    let fields:List<Int>=try parts(tree,id);let methodName:String=try text(tree,try item(fields,0));
@@ -98,7 +102,7 @@ public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Re
    branch when{token->end<=token->start=>{continue;},else=>unit};
    let span:Span=Span{start:token->start,end:token->end,line:token->line,column:token->column};
    branch when{!location("K",path,span)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
-   branch when{token->text==":"||token->text=="="||token->text==";"||token->text=="let"||token->text=="var"||token->text=="return"||token->text=="discard"||token->text=="break"||token->text=="continue"||token->text=="assert"=>{branch when{!location("X",path,span)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};},else=>unit};
+   branch when{token->text=="="||token->text==";"||token->text=="let"||token->text=="var"||token->text=="return"||token->text=="discard"||token->text=="break"||token->text=="continue"||token->text=="assert"=>{branch when{!location("X",path,span)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};},else=>unit};
   };
   let shared:BindingIndex=try prepare(state->types->headers,current,false);
   let top:List<Int>=try parts(module->tree,module->tree->root);

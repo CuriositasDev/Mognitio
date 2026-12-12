@@ -25,6 +25,10 @@ The first command checks the pinned compiler and manifest before use.
 
 The RC builder always runs two isolated generations. Compare the compiler
 and payload manifest across independent builds of the same commit.
+Compare the Debian package, offline archive and manifest as well when
+using the same host tools. Both formats use root ownership and an epoch
+timestamp. The offline gzip header omits the file name. Signing is separate
+and signatures are outside the byte comparison.
 The package step checks both generation records. The Debian version is
 2.0.0~rc.1-1 so it sorts between 1.9.0-1 and 2.0.0-1. Keep it in an isolated
 test repository. Pass `--suite rc` to `scripts/apt-repository.py` with a

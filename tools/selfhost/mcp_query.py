@@ -204,7 +204,7 @@ def describe(records, path, point):
         if source != path or not start <= point < end:
             continue
         if tag == "S":
-            binding = values[2] if values[0] in ("let", "var", "parameter", "valueParameter", "template") else ""
+            binding = values[2] if values[0] in ("let", "var", "parameter", "valueParameter") else ""
         elif tag == "K":
             token = True
         elif tag == "X":

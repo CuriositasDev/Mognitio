@@ -164,6 +164,12 @@ public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Re
      let owner:Declaration=try lookup<Declaration>(state->types->headers->declarations,ownerId);let target:Module=try lookup<Module>(state->types->headers->modules,owner->file);
      var labelIndex:Int=0;loop over(node->labels as label:Label){
       branch on shape->members->at(try item(node->mapping,labelIndex)){Result<Member,IndexError>::Ok(member:Member)=>{
+       // A direct field call has no separate node for the callable field.
+       // Emit its checked type before the enclosing call's result type.
+       branch when{node->operation=="field-call"=>{
+        let callee:String=branch on member->value{Parent::Some(fieldId:Int)=>try display(state->types,fieldId,label->span),Parent::None=>""};
+        branch when{!record(List<String>["V",path,number(node->extent->start),number(label->span->end),callee])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+       },else=>unit};
        branch when{!target->standard&&!record(List<String>["R",path,number(label->span->start),number(label->span->end),target->source->displayPath,number(member->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
       },Result<Member,IndexError>::Err(error:IndexError)=>unit};labelIndex=labelIndex+1;
      };

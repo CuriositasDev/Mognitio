@@ -31,7 +31,17 @@ def qualified_alpha(seed):
     return receipt, identity
 
 
-def generate(seed, work, command, isolate):
+# Check the actual mount namespace immediately before starting the producer.
+VERIFY_ISOLATION = """
+import os, sys
+for path in sys.argv[1:3]:
+    if os.path.lexists(path):
+        raise SystemExit("Original bootstrap input visible inside sandbox")
+os.execv(sys.argv[3], sys.argv[3:])
+"""
+
+
+def generate(seed, work, command, isolate, alpha):
     if not isolate:
         subprocess.run([seed / "bin/mgn", *command], cwd=work / "inputs", check=True,
                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(work)})
@@ -44,18 +54,28 @@ def generate(seed, work, command, isolate):
                 "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
                 "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
                 "--setenv", "LC_ALL", "C.UTF-8"]
-    for name in ("/usr/lib/mognitio", "/usr/lib/sbcl"):
-        if Path(name).is_dir():
-            launcher.extend(["--tmpfs", name])
-    for name in ("/usr/bin/mgn", "/usr/bin/mognitio-lsp", "/usr/bin/sbcl"):
-        if Path(name).exists():
-            launcher.extend(["--ro-bind", "/dev/null", name])
+    # /usr is the only host tree exposed wholesale. Mask the real locations
+    # even after the producer switches from the original alpha to B.
+    directories = {path for path in (Path("/usr/lib/mognitio"), Path("/usr/lib/sbcl")) if path.is_dir()}
+    directories.update(path for path in (alpha, ROOT, seed, work.parent)
+                       if path.is_relative_to("/usr"))
+    hidden = []
+    for path in sorted(directories):
+        if not any(path.is_relative_to(parent) for parent in hidden):
+            launcher.extend(["--tmpfs", path])
+            hidden.append(path)
+    for path in map(Path, ("/usr/bin/mgn", "/usr/bin/mognitio-lsp", "/usr/bin/sbcl")):
+        if path.exists() and not any(path.is_relative_to(parent) for parent in hidden):
+            launcher.extend(["--ro-bind", "/dev/null", path])
     subprocess.run([*launcher, "--ro-bind", seed, "/producer", "--bind", work, "/work",
                     "--ro-bind", work / "inputs", "/work/inputs", "--chdir", "/work/inputs",
-                    "--", "/producer/bin/mgn", *command], check=True)
+                    "--", "/usr/bin/python3", "-I", "-S", "-c", VERIFY_ISOLATION,
+                    alpha / COMPILER, ROOT / "compiler/mgnc/mognitio.toml",
+                    "/producer/bin/mgn", *command], check=True)
 
 
 def build(seed, graph, destination, development, isolate):
+    alpha = seed.resolve()
     receipt, producer = qualified_alpha(seed)
     if graph.exists() or destination.exists() or destination.is_relative_to(graph):
         raise ValueError("Use fresh, separate graph and payload directories")
@@ -80,7 +100,7 @@ def build(seed, graph, destination, development, isolate):
             output = work / "compiler"
             command = ["build", "compiler/mgnc/mognitio.toml", "-o", "../compiler"]
             print(f"Building {role} with {producer['version']}", flush=True)
-            generate(seed, work, command, isolate)
+            generate(seed, work, command, isolate, alpha)
             if validate_frozen(inputs) != frozen:
                 raise ValueError("Frozen inputs changed during generation")
             image = file_info(output)

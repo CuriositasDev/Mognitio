@@ -30,6 +30,24 @@ class Staging(unittest.TestCase):
             with self.assertRaises(ValueError):
                 version(value)
 
+    def test_apt_control_fields(self):
+        check = runpy.run_path(str(ROOT / "scripts/apt-repository.py"))["check_package"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src/DEBIAN").mkdir(parents=True)
+            deb = root / "mognitio_2.0.0-1_amd64.deb"
+            for suite, wire in (("stable", "1.9.0-1"), ("rc", "2.0.0~rc.1-1"), (None, "2.0.0~beta-1")):
+                (root / "src/DEBIAN/control").write_text(
+                    f"Package: mognitio\nVersion: {wire}\nArchitecture: amd64\n"
+                    "Maintainer: ProjectCuriositas\nDescription: suite fixture\n")
+                subprocess.run(["dpkg-deb", "--build", root / "src", deb], check=True, capture_output=True)
+                for target in ("stable", "rc"):
+                    if target == suite:
+                        check(deb, target)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Unexpected package"):
+                            check(deb, target)
+
     def test_isolation_required(self):
         with self.assertRaisesRegex(ValueError, "generation options"):
             build(None, None, None, "rc", False)

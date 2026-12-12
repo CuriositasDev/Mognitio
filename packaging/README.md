@@ -27,7 +27,10 @@ The RC builder always runs two isolated generations. Compare the compiler
 and payload manifest across independent builds of the same commit.
 The package step checks both generation records. The Debian version is
 2.0.0~rc.1-1 so it sorts between 1.9.0-1 and 2.0.0-1. Keep it in an isolated
-test repository. Sign and check the manifest in the test environment before
+test repository. Pass `--suite rc` to `scripts/apt-repository.py` with a
+disposable test signing key. The default stable suite checks Debian control
+fields and rejects prereleases even if the file has been renamed.
+Sign and check the manifest in the test environment before
 extracting the offline archive. From the verified bundle directory run
 
     sh install.sh --prefix "$TEST_PREFIX" --version 2.0.0-rc.1

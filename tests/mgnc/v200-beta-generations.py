@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise both self-built beta generations and compare their observable results."""
+"""Exercise both self-built candidate generations and compare their observable results."""
 import argparse
 import json
 from pathlib import Path
@@ -13,11 +13,16 @@ from tools.selfhost.bootstrap import validate_frozen
 from tools.selfhost.payload import COMPILER, HOST, file_info, payload_identity
 
 
-def verify(graph, payload, seed, output):
+def verify(graph, payload, seed, output, rc=False):
     output.mkdir(parents=True)
     frozen = validate_frozen(graph / "inputs")
     identity = payload_identity(payload)
-    assert identity["version"] == "2.0.0-beta" and identity["inputs"] == frozen["inputs"]
+    channel = "rc.1" if rc else "beta"
+    assert identity["version"] == "2.0.0-" + channel and identity["inputs"] == frozen["inputs"]
+    assert identity["inputs"]["mode"] == ("rc" if rc else "beta")
+    if rc:
+        from tools.selfhost.prerelease import verify_rc
+        verify_rc(graph, payload, identity)
     assert not identity["inputs"]["dirty"]
     edges = json.loads((graph / "generations.json").read_bytes())
     assert set(edges) == {"B", "C"}
@@ -52,8 +57,8 @@ def verify(graph, payload, seed, output):
         # Assertion sites embed the input spelling in the ELF. Supply the same
         # relative path from separate generation directories for a byte comparison.
         run("v200-alpha-integers", "--compiler", current / COMPILER, "--output", "integers")
-        run("v200-alpha-bootstrap", "--seed-payload", seed, "--beta-payload", current, "--output", folder / "migration")
-        run("v200-alpha-commands", "--beta", "--payload", current)
+        run("v200-alpha-bootstrap", "--seed-payload", seed, "--rc-payload" if rc else "--beta-payload", current, "--output", folder / "migration")
+        run("v200-alpha-commands", "--rc" if rc else "--beta", "--payload", current)
         integers = json.loads((folder / "integers/results.json").read_bytes())
         migration = json.loads((folder / "migration/results.json").read_bytes())
         assert integers["complete"] and migration["complete"]
@@ -62,9 +67,10 @@ def verify(graph, payload, seed, output):
             "observations": [(v["case"], v["exit"], v["stdout_hex"], v["stderr_hex"])
                              for v in integers["observations"]],
             "migration": [(v["case"], v["exit"], v["stdout"], v["stderr"])
-                          for v in migration["cross_version"] if v["case"].startswith("beta-")],
+                          for v in migration["cross_version"] if v["case"].startswith(channel + "-")],
             "elf": migration["reproducible_elf_sha256"],
         }
+    assert results["B"]["migration"] and results["C"]["migration"]
     assert results["B"] == results["C"], "Generation observations differ"
     print("PASS isolated self-build, identical compiler, native integer and migration cases, CLI, ELF, test and LSP")
 
@@ -73,5 +79,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ("graph", "payload", "seed-payload", "output"):
         parser.add_argument("--" + argument, required=True, type=Path)
+    parser.add_argument("--rc", action="store_true")
     args = parser.parse_args()
-    verify(args.graph.resolve(), args.payload.resolve(), args.seed_payload.resolve(), args.output.resolve())
+    verify(args.graph.resolve(), args.payload.resolve(), args.seed_payload.resolve(), args.output.resolve(), rc=args.rc)

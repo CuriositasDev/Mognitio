@@ -62,9 +62,11 @@ def member(prefix, name):
 
 def version_tuple(value):
     import re
-    if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", value):
-        raise ValueError("Expected a formal release version")
-    return tuple(map(int, value.split(".")))
+    # The final component orders each RC below the corresponding stable version.
+    match = re.fullmatch(r"(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(?:-rc[.]([1-9][0-9]*))?", value)
+    if not match or (match[4] and match.group(1, 2, 3) != ("2", "0", "0")):
+        raise ValueError("Expected a formal version or numbered 2.0.0 release candidate")
+    return (*map(int, match.group(1, 2, 3)), 0 if match[4] else 1, int(match[4] or 0))
 
 def verify_payload(payload):
     manifest = load(payload / "payload.json")
@@ -81,8 +83,11 @@ def verify_payload(payload):
         raise ValueError("Payload identity mismatch")
     if identity["inputs"]["target"] != "linux-amd64":
         raise ValueError("Wrong payload target")
-    if version_tuple(identity["version"]) >= (1, 9, 0) and identity.get("schema") != 2:
+    if version_tuple(identity["version"])[:3] >= (1, 9, 0) and identity.get("schema") != 2:
         raise ValueError("Mognitio 1.9 and later require a native payload")
+    if "-rc." in identity["version"]:
+        if identity["inputs"].get("mode") != "rc" or identity["inputs"].get("dirty") is not False:
+            raise ValueError("Invalid release candidate identity")
     if identity.get("schema") == 2:
         for name, item in expected.items():
             if item.get("mode") != (payload / name).stat().st_mode & 0o7777:
@@ -226,6 +231,8 @@ def run(args):
     management = prefix / "lib/mognitio"
     bundle = Path(__file__).resolve().parent
     identity = None if args.uninstall else verify_payload(bundle / "payload")
+    if identity and "-rc." in identity["version"] and args.version != identity["version"]:
+        raise ValueError("Select this candidate explicitly with --version " + identity["version"])
     if identity and args.version and args.version != identity["version"]:
         raise ValueError("The bundle does not contain the requested version")
     if identity:

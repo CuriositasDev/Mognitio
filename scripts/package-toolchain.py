@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -53,8 +54,16 @@ def run(args):
     else:
         raise ValueError("Unsupported payload format")
     version = identity["version"]
-    if identity["inputs"]["mode"] != "release":
-        raise ValueError("Distribution packages require an explicit release-mode build")
+    if args.rc_graph is not None:
+        if schema != 2 or not re.fullmatch(r"2[.]0[.]0-rc[.][1-9][0-9]*", version):
+            raise ValueError("RC staging requires a native 2.0 release candidate")
+        from tools.selfhost.prerelease import verify_rc
+        verify_rc(args.rc_graph.resolve(), payload, identity)
+        deb_version = version.replace("-rc.", "~rc.")
+    else:
+        if identity["inputs"]["mode"] != "release" or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
+            raise ValueError("Distribution packages require an explicit release-mode build")
+        deb_version = version
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mognitio-package-") as directory:
         staging = Path(directory)
@@ -80,13 +89,13 @@ def run(args):
                                "/bin/" + name + ' "$@"\n')
             wrapper.chmod(0o755)
         control.joinpath("control").write_text(
-            "Package: mognitio\nVersion: " + version + "-1\nArchitecture: amd64\n"
+            "Package: mognitio\nVersion: " + deb_version + "-1\nArchitecture: amd64\n"
             "Maintainer: ProjectCuriositas\nSection: devel\nPriority: optional\n"
             f"Depends: {dependencies}\n"
             "Description: Mognitio compiler and language server\n"
             " A fixed compiler, frontend, standard library, and stdio language server.\n")
         normalize_permissions(deb)
-        deb_file = args.output / ("mognitio_" + version + "-1_amd64.deb")
+        deb_file = args.output / ("mognitio_" + deb_version + "-1_amd64.deb")
         subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(deb), str(deb_file)], check=True)
         manifest = {"schema": 1, "identity": identity,
                     "artifacts": [{"filename": p.name, "size": p.stat().st_size, "sha256": sha(p)}
@@ -98,4 +107,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("payload", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--rc-graph", type=Path, help="Stage only the matching isolated RC build")
     run(parser.parse_args())

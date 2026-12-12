@@ -156,10 +156,15 @@ def parity(payload, root, manifest, dependency, saved, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path)
-    payload = parser.parse_args().payload.resolve()
+    parser.add_argument("--rc", action="store_true")
+    args = parser.parse_args()
+    payload = args.payload.resolve()
     protocol.PAYLOAD = payload
     version = json.loads((payload / "identity.json").read_bytes())["version"]
-    assert version == "2.0.0-beta" or version.startswith("2.0.0-dev.")
+    if args.rc:
+        assert version == "2.0.0-rc.1"
+    else:
+        assert version == "2.0.0-beta" or version.startswith("2.0.0-dev.")
     for tool, title in (("mgn", "Mognitio"), ("mognitio-lsp", "mognitio-lsp")):
         assert commands.invoke([payload / "bin" / tool, "--version"]) == (0, f"{title} {version}\n".encode(), b"")
     with tempfile.TemporaryDirectory() as folder:

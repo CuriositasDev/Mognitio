@@ -1,12 +1,13 @@
 """Exercise the beta generation sandbox with bootstrap inputs under /usr."""
 from pathlib import Path
-import runpy
+import sys
 import subprocess
 import tempfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-generate = runpy.run_path(str(ROOT / "scripts/build-beta-toolchain.py"))["generate"]
+sys.path.insert(0, str(ROOT))
+from tools.selfhost.prerelease import generate
 alpha = Path("/usr/local/mognitio-alpha")
 checkout = Path("/usr/local/mognitio-src")
 launch = subprocess.run

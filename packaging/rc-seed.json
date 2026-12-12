@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "candidate": "2.0.0-rc.1",
+  "version": "2.0.0-beta",
+  "build": "f3571a455fa94d02e40572dddce82169fa7cf2388d0ad23e2610c6d5f20e97fb",
+  "receipt": {
+    "schema": 1,
+    "bytes": 38586624,
+    "sha256": "7d48e7524ba321a0204f9cdf3d60cddccbfadbe16814f68e6fcee445b48c4177",
+    "manifestSha256": "6aaff73e10ee72e5fcd44cd376404f4a35cf239e1358469e359bc0822e2dee7a",
+    "sourceCommit": "3aa576623396349ad52ea0fcf38247bae9e47d52"
+  }
+}

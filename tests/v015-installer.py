@@ -6,6 +6,8 @@ parser.add_argument("--bundle",type=Path,required=True)
 bundle=parser.parse_args().bundle.resolve()
 version=json.loads((bundle/"payload/identity.json").read_text())["version"]
 def run(prefix,*args,env=None,code=0):
+ if "-rc." in version and "--uninstall" not in args and "--version" not in args:
+  args=("--version",version,*args)
  p=subprocess.run(["sh",str(bundle/"install.sh"),"--prefix",str(prefix),*args],env=dict(os.environ,**(env or {})),capture_output=True,text=True)
  assert p.returncode==code,(p.returncode,code,p.stdout,p.stderr)
  return p
@@ -14,6 +16,10 @@ with tempfile.TemporaryDirectory(prefix="installation test ") as temp:
  prefix=root/"prefix 日本語 with spaces"
  run(prefix,"--uninstall","--version",version,code=1)
  run(prefix,"--unknown",code=1)
+ if "-rc." in version:
+  refused=subprocess.run(["sh",str(bundle/"install.sh"),"--prefix",str(prefix)],capture_output=True)
+  assert refused.returncode==1 and b"--version" in refused.stderr and not prefix.exists()
+  run(prefix,"--version","2.0.0",code=1)
  run(prefix)
  for tool in ("mgn","mognitio-lsp"):
   p=subprocess.run([str(prefix/"bin"/tool),"--version"],capture_output=True,text=True)

@@ -56,6 +56,7 @@ def main():
     choices = parser.add_mutually_exclusive_group()
     choices.add_argument('--alpha-payload', type=Path)
     choices.add_argument('--beta-payload', type=Path)
+    choices.add_argument('--rc-payload', type=Path)
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     args.output = args.output.resolve()
@@ -75,8 +76,8 @@ def main():
         return result
 
     seed = args.seed_payload.resolve()
-    channel = 'beta' if args.beta_payload else 'alpha'
-    candidate = args.beta_payload or args.alpha_payload
+    channel = 'rc.1' if args.rc_payload else ('beta' if args.beta_payload else 'alpha')
+    candidate = args.rc_payload or args.beta_payload or args.alpha_payload
     if candidate:
         candidate = candidate.resolve()
     for version, payload in [('seed', seed)] + ([(channel, candidate)] if candidate else []):

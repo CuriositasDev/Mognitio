@@ -117,11 +117,13 @@ def lsp(payload, directory, manifest, entry):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path)
-    parser.add_argument("--beta", action="store_true")
+    channel_args = parser.add_mutually_exclusive_group()
+    channel_args.add_argument("--beta", action="store_true")
+    channel_args.add_argument("--rc", action="store_true")
     args = parser.parse_args()
     payload = args.payload.resolve()
     cli = payload / "bin/mgn"
-    channel = "beta" if args.beta else "alpha"
+    channel = "rc.1" if args.rc else ("beta" if args.beta else "alpha")
     assert invoke([cli, "--version"]) == (0, f"Mognitio 2.0.0-{channel}\n".encode(), b"")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)

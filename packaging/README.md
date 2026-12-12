@@ -5,6 +5,38 @@ runner, and language server. Both Ubuntu 24.04 and 26.04 amd64 use CPython
 3.12 or later, glibc, libstdc++, and util-linux. The qualified Lisp seed is a
 build input for the first compiler generation.
 
+## Stage 2.0.0-rc.1 locally
+
+Use a clean Linux amd64 checkout with Git, Python 3.12+, bubblewrap with user
+namespaces, dpkg-deb and a fresh directory outside the source tree. Follow
+the [beta build instructions](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.0-beta)
+to obtain the verified beta payload. Set BETA to that directory, OUT to an
+empty directory and SEED19 to the verified, extracted 1.9.0 payload.
+The first command checks the pinned compiler and manifest before use.
+
+    python3 -IB scripts/build-rc-toolchain.py --beta-payload "$BETA" \
+        --graph "$OUT/graph" --output "$OUT/payload"
+    python3 -IB tests/mgnc/v200-beta-generations.py --rc --graph "$OUT/graph" \
+        --payload "$OUT/payload" --seed-payload "$SEED19" --output "$OUT/checks"
+    python3 -IB tests/mgnc/v200-beta-editor.py --rc --payload "$OUT/payload"
+    python3 -IB tests/mgnc/v200-beta-mcp.py --rc --payload "$OUT/payload"
+    python3 -IB scripts/package-toolchain.py "$OUT/payload" \
+        --rc-graph "$OUT/graph" --output "$OUT/packages"
+
+The RC builder always runs two isolated generations. Compare the compiler
+and payload manifest across independent builds of the same commit.
+The package step checks both generation records. The Debian version is
+2.0.0~rc.1-1 so it sorts between 1.9.0-1 and 2.0.0-1. Keep it in an isolated
+test repository. Sign and check the manifest in the test environment before
+extracting the offline archive. From the verified bundle directory run
+
+    sh install.sh --prefix "$TEST_PREFIX" --version 2.0.0-rc.1
+
+Use a disposable prefix. Installing this prerelease requires the explicit
+version. The regular signing path and stable APT channel exclude RC packages.
+VERSION still identifies the last formal version for the legacy source tools.
+Use the matching tag for the historical build recipes below.
+
 ## Build the 2.0.0-alpha candidate
 
 Use Linux amd64, Python 3.12 or later and the signed 1.9.0 release bundle.

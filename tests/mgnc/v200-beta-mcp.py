@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise MCP-01 through MCP-10 against a complete beta native payload."""
+"""Exercise MCP-01 through MCP-10 against a complete candidate native payload."""
 import argparse
 import hashlib
 import json
@@ -117,10 +117,10 @@ def tree_hash(root):
             for p in root.rglob("*") if p.is_file()}
 
 
-def suite(payload):
+def suite(payload, rc=False):
     cli = payload / "bin/mgn"
     version = subprocess.run([cli, "--version"], capture_output=True, check=True).stdout.decode().strip().split(" ", 1)[1]
-    assert version == "2.0.0-beta", version
+    assert version == ("2.0.0-rc.1" if rc else "2.0.0-beta"), version
     with tempfile.TemporaryDirectory(prefix="mgn-beta-mcp-", dir="/tmp") as tmp:
         base = Path(tmp)
         project = base / "project"
@@ -321,4 +321,6 @@ let main: Function(List<String>): Int = function(args: List<String>): Int { 0 };
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path)
-    suite(parser.parse_args().payload.resolve())
+    parser.add_argument("--rc", action="store_true")
+    args = parser.parse_args()
+    suite(args.payload.resolve(), rc=args.rc)

@@ -1,0 +1,156 @@
+namespace Mgnc\WorkerIndex;
+use Mgnc\Data\{Diagnostic,Span,Paged,lookup,number,empty,push};
+use Mgnc\Expressions\{Label};
+use Mgnc\SemanticValues\{State,Symbol,Node,FunctionInfo};
+use Mgnc\SemanticData\{Module,Declaration,Parameter};
+use Mgnc\Syntax\{Parent};
+use Mgnc\TypeData\{Structure,Type,Member,Argument,ValueTerm};
+use Mgnc\SemanticClassification\{prepare,classifyPrepared,BindingIndex};
+use Mgnc\DiagnosticTypes\{display};
+use Mgnc\WorkerWire\{record};
+use Mgnc\InputData\{ProjectInput};
+use Mgnc\Manifest\{Manifest,parse};
+use Mgnc\Source\{Lexeme};
+use Mgnc\TokenStorage\{getToken};
+use Mgnc\Forest\{SyntaxForest};
+use Mgnc\ForestData\{ForestNode};
+use Mgnc\NodeStorage\{getNode};
+use Mgnc\Projection\{site,text,parts,item};
+use Mgnc\WitnessSyntax\{extent};
+use Mgnc\IntMap\{Map,create,get,put};
+use Mgnc\TypeNames\{declaration,parameter};
+use Mgnc\Grammar\{ruleName,ruleGenericApply,ruleTypeName,ruleTypeApply,ruleTypeFunction,ruleConstructName,ruleConstructGeneric,ruleLetBinding,ruleVarBinding,ruleStatementExpression,ruleStatementDiscard,ruleStatementReturn,ruleStatementAssign,ruleStatementBreak,ruleStatementBreakValue,ruleStatementContinue,ruleStatementAssert,ruleWitnessDeclaration,ruleImportName,ruleImportAlias,ruleArgumentType,ruleArgumentValue,ruleValueReference};
+let location:Function(String,String,Span):Bool=function(tag:String,path:String,span:Span):Bool{
+ record(List<String>[tag,path,number(span->start),number(span->end)])
+};
+let declared:Function(String,Span,String,String,String):Bool=function(path:String,span:Span,kind:String,name:String,valueType:String):Bool{
+ record(List<String>["S",path,number(span->start),number(span->end),kind,name,valueType])
+};
+let reference:Function(State,String,Span,Int):Result<Bool,Diagnostic>=function(state:State,path:String,span:Span,id:Int):Result<Bool,Diagnostic>{
+ let target:Declaration=try lookup<Declaration>(state->types->headers->declarations,id);
+ let module:Module=try lookup<Module>(state->types->headers->modules,target->file);
+ Result<Bool,Diagnostic>::Ok(branch when{module->standard=>true,else=>record(List<String>["R",path,number(span->start),number(span->end),module->source->displayPath,number(target->span->start)])})
+};
+// Read resolved type names from the same syntax and declaration scope used by
+// the checker. No textual name matching is used to resolve runtime bindings.
+let syntax:Function(State,Int,Parent,SyntaxForest,Int):Result<Bool,Diagnostic>=function(state:State,file:Int,owner:Parent,tree:SyntaxForest,root:Int):Result<Bool,Diagnostic>{
+ let module:Module=try lookup<Module>(state->types->headers->modules,file);let path:String=module->source->displayPath;
+ var pending:Paged<Int>=push<Int>(empty<Int>(),root);var seen:Map=create();var i:Int=0;
+ loop while(i<pending->count){
+  let id:Int=try lookup<Int>(pending,i);i=i+1;branch when{(try get(seen,id))>=0=>{continue;},else=>unit};seen=try put(seen,id,1);
+  let node:ForestNode=try getNode(tree->nodes,id);
+  branch when{node->symbol<0||(node->alternatives>=0&&node->rule!=ruleArgumentType&&node->rule!=ruleArgumentValue)=>{continue;},else=>unit};
+  branch when{node->alternatives<0&&node->left>=0=>{pending=push<Int>(pending,node->left);},else=>unit};branch when{node->alternatives<0&&node->right>=0=>{pending=push<Int>(pending,node->right);},else=>unit};
+  branch when{node->symbol==0=>{continue;},else=>unit};
+  let rule:Int=node->rule;
+  branch when{rule==ruleTypeName||rule==ruleTypeApply||rule==ruleTypeFunction=>{
+   branch when{!location("X",path,try extent(tree,id))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+  },else=>unit};
+  branch when{rule==ruleImportName||rule==ruleImportAlias=>{
+   let fields:List<Int>=try parts(tree,id);let local:Int=try item(fields,branch when{rule==ruleImportAlias=>2,else=>0});
+   branch on try declaration(state->types->headers,file,try text(tree,local)){Parent::Some(target:Int)=>{
+    branch when{!(try reference(state,path,try site(tree,try item(fields,0)),target))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+    branch when{rule==ruleImportAlias&&!(try reference(state,path,try site(tree,local),target))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   },Parent::None=>unit};
+  },else=>unit};
+  branch when{rule==ruleTypeName||rule==ruleTypeApply||rule==ruleConstructName||rule==ruleConstructGeneric||rule==ruleGenericApply||rule==ruleArgumentType||rule==ruleArgumentValue||rule==ruleValueReference=>{
+   let name:String=try text(tree,id);let spot:Span=try site(tree,id);
+   branch on try parameter(state->types->headers,owner,name){Parent::Some(ordinal:Int)=>{
+    branch on owner{Parent::Some(declId:Int)=>{
+     let decl:Declaration=try lookup<Declaration>(state->types->headers->declarations,declId);
+     branch on decl->parameters->at(ordinal){Result<Parameter,IndexError>::Ok(param:Parameter)=>{
+      branch when{!record(List<String>["R",path,number(spot->start),number(spot->end),path,number(param->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+     },Result<Parameter,IndexError>::Err(error:IndexError)=>unit};
+    },Parent::None=>unit};
+   },Parent::None=>{branch on try declaration(state->types->headers,file,name){Parent::Some(target:Int)=>{branch when{!(try reference(state,path,spot,target))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};},Parent::None=>unit};}};
+  },else=>unit};
+ };Result<Bool,Diagnostic>::Ok(true)
+};
+public let project:Function(ProjectInput):Bool=function(input:ProjectInput):Bool{
+ branch on parse(input->manifestText){Result<Manifest,Diagnostic>::Ok(manifest:Manifest)=>record(List<String>["P",manifest->name,manifest->root]),Result<Manifest,Diagnostic>::Err(error:Diagnostic)=>false}
+};
+public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Result<Bool,Diagnostic>{
+ branch when{!project(state->types->headers->input)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ var parameters:Map=create();loop over(state->functions->pages->append(state->functions->tail) as page:List<FunctionInfo>){loop over(page as fn:FunctionInfo){loop over(fn->parameters as id:Int){parameters=try put(parameters,id,1);};};};
+ var file:Int=0;
+ loop over(state->types->headers->modules->pages->append(state->types->headers->modules->tail) as page:List<Module>){loop over(page as module:Module){
+  let current:Int=file;file=file+1;branch when{module->standard=>{continue;},else=>unit};let path:String=module->source->displayPath;
+  var tokenId:Int=0;loop while(tokenId<module->tree->source->tokens->count){
+   let token:Lexeme=try getToken(module->tree->source->tokens,tokenId);tokenId=tokenId+1;
+   branch when{token->end<=token->start=>{continue;},else=>unit};
+   let span:Span=Span{start:token->start,end:token->end,line:token->line,column:token->column};
+   branch when{!location("K",path,span)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   branch when{token->text==":"||token->text=="="||token->text==";"||token->text=="let"||token->text=="var"||token->text=="return"||token->text=="discard"||token->text=="break"||token->text=="continue"||token->text=="assert"=>{branch when{!location("X",path,span)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};},else=>unit};
+  };
+  let shared:BindingIndex=try prepare(state->types->headers,current,false);
+  let top:List<Int>=try parts(module->tree,module->tree->root);
+  branch when{!(try syntax(state,current,Parent::None,module->tree,try item(top,1)))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+  loop over(module->declarations as id:Int){
+   let decl:Declaration=try lookup<Declaration>(state->types->headers->declarations,id);var valueType:String="";
+   branch on try lookup<Parent>(state->types->declarations,id){Parent::Some(typeId:Int)=>{branch when{decl->kind==3||decl->kind==4||decl->kind==5=>{valueType=try display(state->types,typeId,decl->span);},else=>unit};},Parent::None=>unit};
+   let kind:String=branch when{decl->kind==0=>"product",decl->kind==1=>"sum",decl->kind==2=>"alias",decl->kind==3=>"template",decl->kind==4=>"let",decl->kind==5=>"var",decl->kind==6=>"contract",else=>"witness"};
+   branch when{!declared(path,decl->span,kind,decl->name,valueType)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   branch on try lookup<Parent>(state->types->declarations,id){Parent::Some(typeId:Int)=>{
+    let shape:Type=try lookup<Type>(state->types->types,typeId);
+    branch on shape->owner{Parent::Some(ownerId:Int)=>{branch when{ownerId==id&&(decl->kind==0||decl->kind==1||decl->kind==6)=>{
+     loop over(shape->members as member:Member){
+      let memberType:String=branch on member->value{Parent::Some(value:Int)=>try display(state->types,value,member->span),Parent::None=>""};
+      branch when{!declared(path,member->span,branch when{decl->kind==0=>"field",decl->kind==1=>"variant",else=>"method"},member->name,memberType)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+     };
+    },else=>unit};},Parent::None=>unit};
+   },Parent::None=>unit};
+   loop over(decl->parameters as param:Parameter){branch when{!declared(path,param->span,branch when{param->kind==0=>"typeParameter",else=>"valueParameter"},param->name,branch when{param->kind==0=>"",else=>"Int"})=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};};
+   branch when{!(try syntax(state,current,Parent::Some(id),module->tree,decl->node))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   branch when{decl->kind==3||decl->kind==4||decl->kind==5=>{
+    let owner:Parent=branch when{decl->kind==3=>Parent::Some(id),else=>Parent::None};
+    let bindings:BindingIndex=branch when{decl->kind==3=>try prepare(state->types->headers,current,true),else=>shared};
+    let body:SyntaxForest=try classifyPrepared(state->types->headers,current,decl->body,owner,bindings);
+    branch when{!(try syntax(state,current,Parent::Some(id),body,body->root))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   },else=>unit};
+  };
+ };};
+ var symbolId:Int=0;loop over(state->symbols->pages->append(state->symbols->tail) as page:List<Symbol>){loop over(page as sym:Symbol){
+  let id:Int=symbolId;symbolId=symbolId+1;let module:Module=try lookup<Module>(state->types->headers->modules,sym->file);branch when{module->standard=>{continue;},else=>unit};
+  branch on sym->declaration{Parent::Some(decl:Int)=>{continue;},Parent::None=>unit};
+  branch when{!declared(module->source->displayPath,sym->span,branch when{(try get(parameters,id))>=0=>"parameter",sym->mutable=>"var",else=>"let"},sym->name,try display(state->types,sym->valueType,sym->span))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ };};
+ loop over(state->nodes->pages->append(state->nodes->tail) as page:List<Node>){loop over(page as node:Node){
+  let module:Module=try lookup<Module>(state->types->headers->modules,node->file);branch when{module->standard=>{continue;},else=>unit};let path:String=module->source->displayPath;
+  branch when{node->rule==ruleName=>{branch on node->binding{Parent::Some(id:Int)=>{
+   let sym:Symbol=try lookup<Symbol>(state->symbols,id);let target:Module=try lookup<Module>(state->types->headers->modules,sym->file);
+   branch on sym->declaration{Parent::Some(declId:Int)=>{
+    branch when{!(try reference(state,path,node->span,declId))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   },Parent::None=>{
+   branch when{!target->standard&&!record(List<String>["R",path,number(node->span->start),number(node->span->end),target->source->displayPath,number(sym->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   }};
+  },Parent::None=>unit};},else=>unit};
+  branch when{node->labels->length()>0&&node->mapping->length()>0&&(node->operation=="field"||node->operation=="field-call"||node->operation=="dispatch"||node->operation=="product"||node->operation=="variant"||node->operation=="on")=>{
+   let shapeSource:Node=branch when{node->operation=="product"||node->operation=="variant"=>node,else=>try lookup<Node>(state->nodes,try item(node->children,0))};
+   branch on shapeSource->structure{Structure::Known(typeId:Int)=>{
+    let shape:Type=try lookup<Type>(state->types->types,typeId);
+    branch on shape->owner{Parent::Some(ownerId:Int)=>{
+     let owner:Declaration=try lookup<Declaration>(state->types->headers->declarations,ownerId);let target:Module=try lookup<Module>(state->types->headers->modules,owner->file);
+     var labelIndex:Int=0;loop over(node->labels as label:Label){
+      branch on shape->members->at(try item(node->mapping,labelIndex)){Result<Member,IndexError>::Ok(member:Member)=>{
+       branch when{!target->standard&&!record(List<String>["R",path,number(label->span->start),number(label->span->end),target->source->displayPath,number(member->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+      },Result<Member,IndexError>::Err(error:IndexError)=>unit};labelIndex=labelIndex+1;
+     };
+    },Parent::None=>unit};
+   },Structure::Unknown=>unit};
+  },else=>unit};
+  branch when{node->operation=="value-parameter"=>{
+   loop over(node->arguments as argument:Argument){branch on argument{Argument::Value(term:ValueTerm)=>{
+    branch on term->parameter{Parent::Some(ordinal:Int)=>{
+     let decl:Declaration=try lookup<Declaration>(state->types->headers->declarations,term->owner);let target:Module=try lookup<Module>(state->types->headers->modules,decl->file);
+     branch on decl->parameters->at(ordinal){Result<Parameter,IndexError>::Ok(param:Parameter)=>{
+      branch when{!target->standard&&!record(List<String>["R",path,number(node->span->start),number(node->span->end),target->source->displayPath,number(param->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+     },Result<Parameter,IndexError>::Err(error:IndexError)=>unit};
+    },Parent::None=>unit};
+   },Argument::Type(typeId:Int)=>unit};};
+  },else=>unit};
+  let rule:Int=node->rule;
+  branch when{rule==ruleLetBinding||rule==ruleVarBinding||rule==ruleStatementExpression||rule==ruleStatementDiscard||rule==ruleStatementReturn||rule==ruleStatementAssign||rule==ruleStatementBreak||rule==ruleStatementBreakValue||rule==ruleStatementContinue||rule==ruleStatementAssert||rule==ruleWitnessDeclaration=>{continue;},else=>unit};
+  let valueType:String=branch on node->structure{Structure::Known(id:Int)=>try display(state->types,id,node->span),Structure::Unknown=>""};
+  branch when{!record(List<String>["V",path,number(node->extent->start),number(node->extent->end),valueType])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ };};Result<Bool,Diagnostic>::Ok(true)
+};

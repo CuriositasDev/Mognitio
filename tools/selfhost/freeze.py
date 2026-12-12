@@ -45,7 +45,7 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
     if any(destination.is_relative_to(root / prefix) for prefix in
            (*COMPILER, "tests/mgnc", "src", *PACKAGING, ".git")) or destination == root:
         raise ValueError("The frozen candidate would overlap a build input")
-    if mode not in ("development", "release", "alpha"):
+    if mode not in ("development", "release", "alpha", "beta", "beta-development"):
         raise ValueError("Unsupported build mode")
     if target != "linux-amd64":
         raise ValueError("Unsupported target")
@@ -54,10 +54,10 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
     destination.parent.mkdir(parents=True, exist_ok=True)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root))
-    if mode == "release" and dirty:
+    if mode in ("release", "beta") and dirty:
         raise ValueError("Release build requires a clean source tree")
     tracked = {}
-    if mode == "release":
+    if mode in ("release", "beta"):
         tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", revision], cwd=root)
         for entry in filter(None, tree.split(b"\0")):
             metadata, name = entry.split(b"\t", 1)
@@ -73,7 +73,7 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
             name = Path(os.fsdecode(raw))
             source = root / name
             if not source.exists() and not source.is_symlink():
-                if mode == "release":
+                if mode in ("release", "beta"):
                     raise ValueError(f"Missing candidate input: {name}")
                 continue  # A tracked file deleted in this working copy.
             file_mode = source.lstat().st_mode
@@ -81,7 +81,7 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
                 raise ValueError(f"Expected regular input: {name}")
             data = source.read_bytes()
             bits = 0o755 if file_mode & 0o111 else 0o644
-            if mode == "release":
+            if mode in ("release", "beta"):
                 blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest().encode()
                 if tracked.get(raw) != (b"100755" if bits == 0o755 else b"100644", blob):
                     raise ValueError(f"Candidate input differs from its commit: {name}")
@@ -100,10 +100,11 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
         version = (staged / "VERSION").read_text().strip()
         if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
             raise ValueError("VERSION must be a plain release version")
-        if mode == "alpha":
-            lock = json.loads((staged / "packaging/alpha-seed.json").read_bytes())
+        if mode in ("alpha", "beta", "beta-development"):
+            channel = mode.split("-")[0]
+            lock = json.loads((staged / f"packaging/{channel}-seed.json").read_bytes())
             qualified_seed = {key: lock["receipt"][key] for key in seed}
-            version = lock["candidate"]
+            version = lock["candidate"] if mode != "beta-development" else lock["candidate"].split("-")[0]
         else:
             qualified_seed = json.loads((staged / "packaging/native-seed.json").read_bytes())
         if seed != qualified_seed:
@@ -116,7 +117,7 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
         build = sha(canonical(inputs))
         source = staged / "compiler/mgnc" / IDENTITY
         data = source.read_bytes()
-        wire = version if mode in ("release", "alpha") else (
+        wire = version if mode in ("release", "alpha", "beta") else (
             version + "-dev.0+g" + revision + (".dirty" if dirty else "") +
             ".s" + source_fingerprint + ".b" + build)
         for field, value in (("build", build), ("upstream", wire), ("source", source_fingerprint)):

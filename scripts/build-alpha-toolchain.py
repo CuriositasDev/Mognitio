@@ -32,7 +32,7 @@ def build(archive, manifest, graph, destination):
         with tarfile.open(archive, "r:gz") as package:
             package.extractall(staging, filter="data")
         seed = staging / "mognitio/payload"
-        seed_id = payload_identity(seed)
+        seed_id = payload_identity(seed, bootstrap_seed=True)
         if (seed_id != json.loads(manifest.read_bytes())["identity"]
                 or seed_id["version"] != lock["version"] or seed_id["build"] != lock["build"]
                 or seed_id["inputs"]["commit"] != receipt["sourceCommit"]

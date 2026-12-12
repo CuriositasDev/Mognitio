@@ -20,6 +20,9 @@ def main(tool, argv):
             print(("Mognitio" if tool == "mgn" else "mognitio-lsp") + " " + ident["version"])
             return 0
         if tool == "mgn":
+            if argv[:1] == ["mcp"]:
+                from tools.selfhost.mcp_server import main as serve
+                return serve(argv[1:], ROOT / COMPILER, ident)
             return compile_command(ROOT / COMPILER, ident["build"], [os.fsencode(a) for a in argv])
         if tool != "mognitio-lsp" or argv != ["--stdio"]:
             print("usage: mognitio-lsp --stdio | --version", file=sys.stderr)

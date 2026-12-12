@@ -73,7 +73,7 @@ def validate(reply, profile, stage):
             start, end, line, column = (decimal(v, 999999999) for v in fields[index:index+4])
             if end < start or not line or not column:
                 raise WorkerError("Invalid diagnostic span")
-    elif reply.status == "analysis" and profile in ("syntax", "analysis"):
+    elif reply.status == "analysis" and profile in ("syntax", "analysis", "index", "inspect"):
         allowed = ("syntax",) if profile == "syntax" else ("checked", "partial")
         if not fields or fields[0] not in allowed:
             raise WorkerError("Invalid analysis completion state")
@@ -129,9 +129,9 @@ def send_body(sock, body):
 def request(compiler, build, profile, *, path="", generation="", timeout=None, on_ready=None, on_application=None):
     if not re.fullmatch("[0-9a-f]{64}", build):
         raise ValueError("Invalid compiler identity")
-    if profile not in ("identity", "analysis", "syntax", "tests", "build", "suite", "application"):
+    if profile not in ("identity", "analysis", "syntax", "index", "inspect", "tests", "build", "suite", "application"):
         raise ValueError("Unsupported worker profile")
-    if (bool(generation) != (profile in ("analysis", "syntax"))
+    if (bool(generation) != (profile in ("analysis", "syntax", "index", "inspect"))
             or (on_application is not None) != (profile == "application")
             or bool(path) != (profile != "identity") or (on_ready is not None) != (profile in ("build", "suite"))):
         raise ValueError("Incorrect worker request fields")

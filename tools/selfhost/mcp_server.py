@@ -46,7 +46,7 @@ POINT = object_schema({"path": {"type": "string", "minLength": 1}, "position": P
 SCHEMAS = {
     "project.inspect": EMPTY,
     "diagnostic.list": EMPTY,
-    "symbol.find": object_schema({"name": {"type": "string", "minLength": 1}}, ("name",)),
+    "symbol.find": object_schema({"name": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}}, ("name",)),
     "symbol.definition": POINT,
     "symbol.references": POINT,
     "type.describe": POINT,

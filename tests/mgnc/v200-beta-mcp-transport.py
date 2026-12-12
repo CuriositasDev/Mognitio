@@ -37,6 +37,16 @@ def query(root_fd, compiler, build, name, arguments):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         Path(os.environ["MGN_TEST_PID_FILE"]).write_text(str(child.pid))
         time.sleep(60)
+    if mode == "isolation":
+        expected = str(Path(os.environ["MGN_TEST_PID_FILE"]).parent / "user-fd")
+        for entry in Path("/proc/self/fd").iterdir():
+            try:
+                if os.readlink(entry) == expected:
+                    raise RuntimeError("Inherited a client descriptor")
+            except OSError:
+                pass
+        if Path.cwd().parent != Path("/tmp") or os.environ.get("TMPDIR") != str(Path.cwd()):
+            raise RuntimeError("Worker lacks an owned temporary directory")
     if mode == "crash":
         raise RuntimeError("secret absolute /outside/private/path")
     if mode == "error":
@@ -65,10 +75,10 @@ def query(root_fd, compiler, build, name, arguments):
 
 
 class Client:
-    def __init__(self, runner, manifest, record, timeout=2):
+    def __init__(self, runner, manifest, record, timeout=2, inherited=()):
         self.process = subprocess.Popen([sys.executable, "-B", str(runner), str(manifest), str(timeout)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        env=dict(os.environ, MGN_TEST_PID_FILE=str(record)))
+                                        env=dict(os.environ, MGN_TEST_PID_FILE=str(record)), pass_fds=inherited)
         self.sequence = 0
         self.pending = bytearray()
 
@@ -204,6 +214,15 @@ class TransportTests(unittest.TestCase):
         for position in ({"line": True, "character": 0}, {"line": -1, "character": 0}, {"line": 0}, {"line": 0.0, "character": 0}):
             self.assertEqual(error_code(self.client.call("type.describe", {"path": "src/app.mgn", "position": position})), "invalid_argument")
 
+    def test_mcp08_worker_descriptor_and_temporary_isolation(self):
+        self.client.close()
+        sentinel = self.base / "user-fd"
+        sentinel.write_text("PRIVATE USER DESCRIPTOR")
+        with sentinel.open("rb") as descriptor:
+            self.client = Client(self.runner, self.manifest, self.record, inherited=(descriptor.fileno(),))
+            self.ready()
+            self.assertFalse(self.client.call("symbol.find", {"name": "isolation"})["isError"])
+
     def test_mcp09_request_and_output_limits(self):
         self.ready()
         self.client.raw(b"x" * (MCP.REQUEST_LIMIT + 10) + b"\n")
@@ -238,6 +257,7 @@ class TransportTests(unittest.TestCase):
     def test_mcp09_busy_cancel_and_ping(self):
         self.ready()
         pid = self.start_wait()
+        worker_directory = Path(f"/proc/{pid}/cwd").resolve()
         self.client.send({"jsonrpc": "2.0", "id": "waiting", "method": "ping"})
         invalid = self.client.read()
         self.assertIsNone(invalid["id"])
@@ -247,6 +267,7 @@ class TransportTests(unittest.TestCase):
         self.client.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "waiting"}})
         self.assertFalse(self.client.call("project.inspect")["isError"])
         self.assert_child_stopped(pid)
+        self.assertFalse(worker_directory.exists())
         self.assertEqual(list(self.project.iterdir()), [self.manifest])
 
     def test_mcp09_eof_cleanup(self):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the ordinary alpha CLI, standalone images and project language server."""
+"""Exercise the ordinary native 2.0 CLI, standalone images and project language server."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -117,10 +117,12 @@ def lsp(payload, directory, manifest, entry):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path)
+    parser.add_argument("--beta", action="store_true")
     args = parser.parse_args()
     payload = args.payload.resolve()
     cli = payload / "bin/mgn"
-    assert invoke([cli, "--version"]) == (0, b"Mognitio 2.0.0-alpha\n", b"")
+    channel = "beta" if args.beta else "alpha"
+    assert invoke([cli, "--version"]) == (0, f"Mognitio 2.0.0-{channel}\n".encode(), b"")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         manifest = directory / "mognitio.toml"

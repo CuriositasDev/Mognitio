@@ -21,6 +21,10 @@ class WorkerError(Exception):
     pass
 
 
+class WorkerLimit(WorkerError):
+    """A bounded worker channel exhausted its capacity."""
+
+
 @dataclass(frozen=True)
 class Reply:
     status: str
@@ -178,11 +182,11 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
                                 poll.unregister(key.fileobj)
                             diagnostics.extend(data)
                             if len(diagnostics) > MAX_DIAGNOSTIC:
-                                raise WorkerError("Compiler diagnostic stream exceeds limit")
+                                raise WorkerLimit("Compiler diagnostic stream exceeds limit")
                             continue
                         data, ancillary, flags, address = parent.recvmsg(MAX_PACKET)
                         if flags & socket.MSG_TRUNC:
-                            raise WorkerError("Oversized compiler response packet")
+                            raise WorkerLimit("Oversized compiler response packet")
                         if not data:
                             poll.unregister(parent)
                             continue
@@ -222,7 +226,7 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
                             else:
                                 raise WorkerError("Unexpected control packet in compiler result")
                             if len(wire) > MAX_REPLY:
-                                raise WorkerError("Compiler response exceeds limit")
+                                raise WorkerLimit("Compiler response exceeds limit")
             code = process.wait(timeout=remaining())
             if code or diagnostics or not greeted or admission is not None:
                 raise WorkerError(f"Compiler worker failed (exit {code}): {bytes(diagnostics)!r}")

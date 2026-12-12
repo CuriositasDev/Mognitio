@@ -2,7 +2,7 @@ namespace Mgnc\WorkerIndex;
 use Mgnc\Data\{Diagnostic,Span,Paged,lookup,number,empty,push};
 use Mgnc\Expressions\{Label};
 use Mgnc\SemanticValues\{State,Symbol,Node,FunctionInfo};
-use Mgnc\SemanticData\{Module,Declaration,Parameter};
+use Mgnc\SemanticData\{Module,Declaration,Parameter,Evidence};
 use Mgnc\Syntax\{Parent};
 use Mgnc\TypeData\{Structure,Type,Member,Argument,ValueTerm};
 use Mgnc\SemanticClassification\{prepare,classifyPrepared,BindingIndex};
@@ -17,9 +17,11 @@ use Mgnc\ForestData\{ForestNode};
 use Mgnc\NodeStorage\{getNode};
 use Mgnc\Projection\{site,text,parts,item};
 use Mgnc\WitnessSyntax\{extent};
+use Mgnc\HeaderRead\{rightList};
+use Mgnc\TypeOps\{argumentAt};
 use Mgnc\IntMap\{Map,create,get,put};
 use Mgnc\TypeNames\{declaration,parameter};
-use Mgnc\Grammar\{ruleName,ruleGenericApply,ruleTypeName,ruleTypeApply,ruleTypeFunction,ruleConstructName,ruleConstructGeneric,ruleLetBinding,ruleVarBinding,ruleStatementExpression,ruleStatementDiscard,ruleStatementReturn,ruleStatementAssign,ruleStatementBreak,ruleStatementBreakValue,ruleStatementContinue,ruleStatementAssert,ruleWitnessDeclaration,ruleImportName,ruleImportAlias,ruleArgumentType,ruleArgumentValue,ruleValueReference};
+use Mgnc\Grammar\{ruleName,ruleGenericApply,ruleTypeName,ruleTypeApply,ruleTypeFunction,ruleConstructName,ruleConstructGeneric,ruleLetBinding,ruleVarBinding,ruleStatementExpression,ruleStatementDiscard,ruleStatementReturn,ruleStatementAssign,ruleStatementBreak,ruleStatementBreakValue,ruleStatementContinue,ruleStatementAssert,ruleWitnessDeclaration,ruleImportName,ruleImportAlias,ruleArgumentType,ruleArgumentValue,ruleValueReference,ruleContractMethod};
 let location:Function(String,String,Span):Bool=function(tag:String,path:String,span:Span):Bool{
  record(List<String>[tag,path,number(span->start),number(span->end)])
 };
@@ -45,6 +47,22 @@ let syntax:Function(State,Int,Parent,SyntaxForest,Int):Result<Bool,Diagnostic>=f
   let rule:Int=node->rule;
   branch when{rule==ruleTypeName||rule==ruleTypeApply||rule==ruleTypeFunction=>{
    branch when{!location("X",path,try extent(tree,id))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+  },else=>unit};
+  branch when{rule==ruleContractMethod=>{
+   let fields:List<Int>=try parts(tree,id);let methodName:String=try text(tree,try item(fields,0));
+   branch on owner{Parent::Some(ownerId:Int)=>{branch on try lookup<Parent>(state->types->declarations,ownerId){Parent::Some(typeId:Int)=>{
+    let shape:Type=try lookup<Type>(state->types->types,typeId);
+    loop over(shape->members as member:Member){branch when{member->name==methodName=>{
+     branch on member->value{Parent::Some(signatureId:Int)=>{
+      let signature:Type=try lookup<Type>(state->types->types,signatureId);var ordinal:Int=0;
+      loop over((try rightList(tree,try item(fields,2))) as paramId:Int){
+       let param:List<Int>=try parts(tree,paramId);let nameId:Int=try item(param,0);var paramType:String="Self";
+       branch when{ordinal>0=>{branch on try argumentAt(signature->arguments,ordinal-1,member->span){Argument::Type(value:Int)=>{paramType=try display(state->types,value,member->span);},Argument::Value(value:ValueTerm)=>unit};},else=>unit};
+       branch when{!declared(path,try site(tree,nameId),"parameter",try text(tree,nameId),paramType)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};ordinal=ordinal+1;
+      };
+     },Parent::None=>unit};
+    },else=>unit};};
+   },Parent::None=>unit};},Parent::None=>unit};
   },else=>unit};
   branch when{rule==ruleImportName||rule==ruleImportAlias=>{
    let fields:List<Int>=try parts(tree,id);let local:Int=try item(fields,branch when{rule==ruleImportAlias=>2,else=>0});
@@ -101,6 +119,16 @@ public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Re
    },Parent::None=>unit};
    loop over(decl->parameters as param:Parameter){branch when{!declared(path,param->span,branch when{param->kind==0=>"typeParameter",else=>"valueParameter"},param->name,branch when{param->kind==0=>"",else=>"Int"})=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};};
    branch when{!(try syntax(state,current,Parent::Some(id),module->tree,decl->node))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   branch when{decl->kind==7=>{
+    let bindings:BindingIndex=try prepare(state->types->headers,current,true);
+    loop over(decl->evidence as proof:Evidence){loop over(proof->methods as method:Int){
+     let body:SyntaxForest=try classifyPrepared(state->types->headers,current,method,Parent::Some(id),bindings);
+     branch when{!(try syntax(state,current,Parent::Some(id),body,body->root))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+     let methodNode:ForestNode=try getNode(module->tree->nodes,method);var methodType:String="";
+     loop over(state->functions->pages->append(state->functions->tail) as fnPage:List<FunctionInfo>){loop over(fnPage as fn:FunctionInfo){branch when{fn->file==current&&fn->cursor==methodNode->start=>{methodType=try display(state->types,fn->valueType,decl->span);},else=>unit};};};
+     branch when{!declared(path,try site(module->tree,method),"method",try text(module->tree,method),methodType)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+    };};
+   },else=>unit};
    branch when{decl->kind==3||decl->kind==4||decl->kind==5=>{
     let owner:Parent=branch when{decl->kind==3=>Parent::Some(id),else=>Parent::None};
     let bindings:BindingIndex=branch when{decl->kind==3=>try prepare(state->types->headers,current,true),else=>shared};

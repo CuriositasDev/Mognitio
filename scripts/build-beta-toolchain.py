@@ -31,7 +31,31 @@ def qualified_alpha(seed):
     return receipt, identity
 
 
-def build(seed, graph, destination, development):
+def generate(seed, work, command, isolate):
+    if not isolate:
+        subprocess.run([seed / "bin/mgn", *command], cwd=work / "inputs", check=True,
+                       env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(work)})
+        return
+    # Expose the selected producer, frozen inputs and OS only. In particular C
+    # cannot reopen A or an installed compiler via the host filesystem.
+    launcher = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+                "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+                "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+                "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+                "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
+                "--setenv", "LC_ALL", "C.UTF-8"]
+    for name in ("/usr/lib/mognitio", "/usr/lib/sbcl"):
+        if Path(name).is_dir():
+            launcher.extend(["--tmpfs", name])
+    for name in ("/usr/bin/mgn", "/usr/bin/mognitio-lsp", "/usr/bin/sbcl"):
+        if Path(name).exists():
+            launcher.extend(["--ro-bind", "/dev/null", name])
+    subprocess.run([*launcher, "--ro-bind", seed, "/producer", "--bind", work, "/work",
+                    "--ro-bind", work / "inputs", "/work/inputs", "--chdir", "/work/inputs",
+                    "--", "/producer/bin/mgn", *command], check=True)
+
+
+def build(seed, graph, destination, development, isolate):
     receipt, producer = qualified_alpha(seed)
     if graph.exists() or destination.exists() or destination.is_relative_to(graph):
         raise ValueError("Use fresh, separate graph and payload directories")
@@ -56,8 +80,7 @@ def build(seed, graph, destination, development):
             output = work / "compiler"
             command = ["build", "compiler/mgnc/mognitio.toml", "-o", "../compiler"]
             print(f"Building {role} with {producer['version']}", flush=True)
-            subprocess.run([seed / "bin/mgn", *command], cwd=inputs, check=True,
-                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(work)})
+            generate(seed, work, command, isolate)
             if validate_frozen(inputs) != frozen:
                 raise ValueError("Frozen inputs changed during generation")
             image = file_info(output)
@@ -69,7 +92,7 @@ def build(seed, graph, destination, development):
             edges[role] = {
                 "producer": producer["build"], "producerCompiler": file_info(seed / COMPILER),
                 "adapter": file_info(seed / HOST), "build": frozen["build"], "command": command,
-                "source": frozen["inputs"]["source"], "output": image,
+                "source": frozen["inputs"]["source"], "output": image, "isolated": isolate,
                 "payloadManifest": file_info(payload / "payload.json"),
             }
             (work / "generation.json").write_bytes(canonical(edges[role]) + b"\n")
@@ -88,5 +111,6 @@ if __name__ == "__main__":
     parser.add_argument("--graph", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--development", action="store_true", help="Allow dirty sources with a development identity")
+    parser.add_argument("--isolate", action="store_true", help="Run each generation in its own bubblewrap sandbox")
     args = parser.parse_args()
-    build(args.alpha_payload.resolve(), args.graph.resolve(), args.output.resolve(), args.development)
+    build(args.alpha_payload.resolve(), args.graph.resolve(), args.output.resolve(), args.development, args.isolate)

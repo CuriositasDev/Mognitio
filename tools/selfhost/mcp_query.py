@@ -11,7 +11,7 @@ import time
 
 from tools.lsp.snapshot import PROJECT_BYTES, SOURCE_BYTES, SOURCE_COUNT, position_steps
 from tools.selfhost.analysis import project
-from tools.selfhost.client import WorkerError, decimal, request
+from tools.selfhost.client import WorkerError, WorkerLimit, decimal, request
 
 MANIFEST = "mognitio.toml"
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -147,8 +147,9 @@ def locations(files, ranges):
                 next(steps)
         except StopIteration as done:
             by_path[path] = done.value
-    return {key: {"path": path, "range": {"start": by_path[path][start], "end": by_path[path][end]}}
-            for key in ranges for path, start, end in (key,)}
+    return {(path, start, end): {"path": path, "range": {
+                "start": by_path[path][start], "end": by_path[path][end]}}
+            for path, start, end in ranges}
 
 
 def diagnostics(reply, names, files):
@@ -156,8 +157,11 @@ def diagnostics(reply, names, files):
     project(reply, names, files, result)
     rows = sorted(result["diagnostics"], key=lambda d: (
         d["path"], -1 if d["start"] is None else d["start"], d["end"], d["phase"], d["message"]))
+    if not rows and not result["complete"]:
+        raise ToolError("analysis_failed")
     selected, counts = [], defaultdict(int)
-    truncated = result.get("truncated", False)
+    # Count actual omissions per source, not the LSP projection's early warning.
+    truncated = len(rows) > 2000
     for row in rows:
         path = row["path"]
         if counts[path] >= 200 or len(selected) >= 2000:
@@ -200,7 +204,7 @@ def describe(records, path, point):
         if source != path or not start <= point < end:
             continue
         if tag == "S":
-            binding = values[2]
+            binding = values[2] if values[0] in ("let", "var", "parameter", "valueParameter", "template") else ""
         elif tag == "K":
             token = True
         elif tag == "X":
@@ -307,7 +311,7 @@ def query(root_fd, compiler, build, name, arguments):
     snapshot = capture(root_fd, build)
     try:
         data, complete, truncated = analyze(compiler, build, name, arguments, snapshot)
-    except (TimeoutError, MemoryError) as error:
+    except (TimeoutError, MemoryError, WorkerLimit) as error:
         raise ToolError("limit_exceeded") from error
     except WorkerError as error:
         raise ToolError("analysis_failed") from error

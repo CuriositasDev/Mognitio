@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Check version ordering, opt-in staging and isolation before a full build."""
 import argparse
+import io
+import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -47,6 +50,45 @@ class Staging(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "Unexpected package"):
                             check(deb, target)
+
+    def test_reproducible_archives(self):
+        package = runpy.run_path(str(ROOT / "scripts/package-toolchain.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            products = []
+            for index, stamp in enumerate((12345, 1234567890)):
+                tree = root / str(index)
+                (tree / "DEBIAN").mkdir(parents=True)
+                (tree / "DEBIAN/control").write_text(
+                    "Package: mognitio\nVersion: 2.0.0~rc.1-1\nArchitecture: amd64\n"
+                    "Maintainer: ProjectCuriositas\nDescription: metadata fixture\n")
+                (tree / "usr/bin").mkdir(parents=True)
+                binary = tree / "usr/bin/mgn"
+                binary.write_bytes(b"payload")
+                binary.chmod(0o755)
+                package["normalize_permissions"](tree)
+                for member in [tree, *tree.rglob("*")]:
+                    os.utime(member, (stamp, stamp))
+                bundle = root / f"{index}.tar.gz"
+                deb = root / f"{index}.deb"
+                package["write_bundle"](tree / "usr", bundle)
+                package["write_deb"](tree, deb)
+                products.append((bundle.read_bytes(), deb.read_bytes()))
+                header = products[-1][0][:10]
+                self.assertFalse(header[3] & 8, "gzip must omit the host filename")
+                self.assertEqual(int.from_bytes(header[4:8], "little"), 0)
+                with tarfile.open(bundle) as archive:
+                    self.assertEqual(archive.extractfile("mognitio/bin/mgn").read(), b"payload")
+                    self.assertEqual(archive.getmember("mognitio/bin/mgn").mode, 0o755)
+                    for item in archive:
+                        self.assertEqual((item.uid, item.gid, item.uname, item.gname, item.mtime),
+                                         (0, 0, "root", "root", 0))
+                for part in ("--fsys-tarfile", "--ctrl-tarfile"):
+                    data = subprocess.check_output(["dpkg-deb", part, deb])
+                    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                        for item in archive:
+                            self.assertEqual((item.uid, item.gid, item.mtime), (0, 0, 0))
+            self.assertEqual(products[0], products[1])
 
     def test_isolation_required(self):
         with self.assertRaisesRegex(ValueError, "generation options"):

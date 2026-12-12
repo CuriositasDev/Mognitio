@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Produce a Debian package and offline bundle from the identical payload."""
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -28,6 +30,28 @@ def normalize_permissions(root):
             path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
         else:
             raise ValueError("Unsupported distribution member")
+
+
+def write_bundle(bundle, target):
+    # Suppress the output path, host owner and timestamps at both archive layers.
+    def metadata(member):
+        member.uid = member.gid = 0
+        member.uname = member.gname = "root"
+        member.mtime = 0
+        return member
+
+    with target.open("wb") as stream:
+        with gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0, compresslevel=9) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w") as archive:
+                archive.add(bundle, arcname="mognitio", filter=metadata)
+
+
+def write_deb(staging, target):
+    # Use the same cutoff for control files, data members and the outer ar header.
+    subprocess.run(["dpkg-deb", "--root-owner-group", "--threads-max=1", "-Zxz", "-z6",
+                    "--build", str(staging), str(target)],
+                   env={**os.environ, "SOURCE_DATE_EPOCH": "0"}, check=True)
+
 
 def run(args):
     payload = args.payload.resolve()
@@ -74,8 +98,7 @@ def run(args):
             shutil.copy2(ROOT / "packaging" / name, bundle / name)
         normalize_permissions(bundle)
         bundle_file = args.output / ("mognitio-" + version + "-linux-amd64.tar.gz")
-        with tarfile.open(bundle_file, "w:gz") as archive:
-            archive.add(bundle, arcname="mognitio")
+        write_bundle(bundle, bundle_file)
         deb = staging / "deb"
         control = deb / "DEBIAN"
         control.mkdir(parents=True)
@@ -96,7 +119,7 @@ def run(args):
             " A fixed compiler, frontend, standard library, and stdio language server.\n")
         normalize_permissions(deb)
         deb_file = args.output / ("mognitio_" + deb_version + "-1_amd64.deb")
-        subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(deb), str(deb_file)], check=True)
+        write_deb(deb, deb_file)
         manifest = {"schema": 1, "identity": identity,
                     "artifacts": [{"filename": p.name, "size": p.stat().st_size, "sha256": sha(p)}
                                   for p in (bundle_file, deb_file)]}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run a mainless project through the native suite generator and parent runner."""
+import argparse
 from pathlib import Path
 import os
 import shutil
@@ -11,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def exercise(compiler, build, root):
+def exercise(compiler, build, root, *, unbounded_int=False):
     src = root / "src"
     src.mkdir()
     manifest = root / "mognitio.toml"
@@ -61,15 +62,23 @@ var counter:Int=0;
     assert f"[bytes {index},{index+len('assert false;')})".encode() in r.stderr, r
     assert r.stdout.index(b"::blocked") < r.stdout.index(b"::clean") < r.stdout.index(b"::fail") < r.stdout.index(b"::crash"), r
     (src / "Broken/init.mgn").unlink()
+    operation = ("assert 9223372036854775807+(zero+1)==9223372036854775808;" if unbounded_int
+                 else "discard 9223372036854775807+(zero+1);")
     case_file.write_text(r"""namespace App\Checks;
 var zero:Int=0;
 @test let division:Function():Unit=function():Unit{discard 6/zero;};
 @test let remainder:Function():Unit=function():Unit{discard 6%zero;};
-@test let overflow:Function():Unit=function():Unit{discard 9223372036854775807+(zero+1);};
-""")
+@test let overflow:Function():Unit=function():Unit{""" + operation + "};\n")
     arithmetic = invoke()
-    assert arithmetic.returncode == 4 and b"total=3 passed=0 failed=0 errors=3" in arithmetic.stdout, arithmetic
-    assert arithmetic.stderr.count(b"runtime error: division by zero") == 2 and b"runtime error: integer overflow" in arithmetic.stderr, arithmetic
+    assert arithmetic.returncode == 4, arithmetic
+    assert arithmetic.stderr.count(b"runtime error: division by zero") == 2, arithmetic
+    if unbounded_int:
+        assert b"total=3 passed=1 failed=0 errors=2" in arithmetic.stdout, arithmetic
+        assert rb"PASS src/Checks/cases.mgn::App\\Checks::overflow" in arithmetic.stdout.splitlines(), arithmetic
+        assert b"runtime error: integer overflow" not in arithmetic.stderr, arithmetic
+    else:
+        assert b"total=3 passed=0 failed=0 errors=3" in arithmetic.stdout, arithmetic
+        assert b"runtime error: integer overflow" in arithmetic.stderr, arithmetic
     # Error in a module with no discovered tests invalidates the entire plan.
     (src / "Unused/other.mgn").write_text('namespace App\\Unused;\nlet invalid:Int=false;\n')
     negative = invoke()
@@ -79,7 +88,7 @@ var zero:Int=0;
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--fail-first-map":
+    if sys.argv[1:2] == ["--fail-first-map"]:
         sys.path.insert(0, str(ROOT))
         from tools.runner.supervisor import supervise
         from tools.selfhost.command import compile_command
@@ -94,5 +103,10 @@ if __name__ == "__main__":
             supervise(image, arguments, outcome, application, diagnostic)
         with patch("tools.runner.suite.supervise", one_failed_child):
             sys.exit(compile_command(sys.argv[2], sys.argv[3], [b"test", os.fsencode(sys.argv[4])]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("build")
+    parser.add_argument("--unbounded-int", action="store_true", help="Expect ordinary Int semantics from 2.0")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        exercise(Path(sys.argv[1]).resolve(), sys.argv[2], Path(tmp))
+        exercise(args.compiler.resolve(), args.build, Path(tmp), unbounded_int=args.unbounded_int)

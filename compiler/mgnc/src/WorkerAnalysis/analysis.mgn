@@ -10,6 +10,7 @@ use Mgnc\AnalysisDepth\{bounded};
 use Mgnc\Structural\{parseDocument};
 use Mgnc\Forest\{SyntaxForest};
 use Mgnc\IntMap\{create};
+use Mgnc\WorkerIndex\{emit,project};
 use Mgnc\WorkerWire\{send,header,record,rejected};
 use Mgnc\TextUtil\{at,cut};
 use Mgnc\TokenStorage\{TokenStore,getToken,addToken,emptyTokens};
@@ -66,6 +67,7 @@ let syntax:Function(SourceUnit):Bool=function(source:SourceUnit):Bool{
  lexical(path,snapshot)
 };
 public let analyze:Function(List<String>,ProjectInput):Int=function(fields:List<String>,input:ProjectInput):Int{
+ branch when{at(fields,3)=="inspect"=>{return branch when{send(header(fields,"analysis"))&&record(List<String>["checked"])&&project(input)=>0,else=>3};},else=>unit};
  let single:Bool=at(fields,3)=="syntax";
  branch when{single=>{
   branch when{!send(header(fields,"analysis"))||!record(List<String>["syntax"])=>{return 3;},else=>unit};
@@ -73,10 +75,11 @@ public let analyze:Function(List<String>,ProjectInput):Int=function(fields:List<
  },else=>unit};
  let state:State=branch on checkProfile(input,true){Result<State,InputError>::Ok(value:State)=>value,Result<State,InputError>::Err(error:InputError)=>{
   branch when{error->status!=1=>{return rejected(fields,error);},else=>unit};
-  branch when{!send(header(fields,"analysis"))||!record(List<String>["partial"])||!errorRow(error->path,error->diagnostic,error->positionKnown)=>{return 3;},else=>unit};
+  branch when{!send(header(fields,"analysis"))||!record(List<String>["partial"])||(at(fields,3)=="index"&&!project(input))||!errorRow(error->path,error->diagnostic,error->positionKnown)=>{return 3;},else=>unit};
   loop over(input->sources as source:SourceUnit){branch when{!syntax(source)=>{return 3;},else=>unit};};return 0;
  }};
  branch when{!send(header(fields,"analysis"))||!record(List<String>["checked"])=>{return 3;},else=>unit};
+ branch when{at(fields,3)=="index"=>{return branch on emit(state){Result<Bool,Diagnostic>::Ok(ok:Bool)=>branch when{ok=>0,else=>3},Result<Bool,Diagnostic>::Err(error:Diagnostic)=>3};},else=>unit};
  var file:Int=0;loop over(input->sources as source:SourceUnit){
   let result:Paged<Row>=branch on forFile(state,file){Result<Paged<Row>,Diagnostic>::Ok(value:Paged<Row>)=>value,Result<Paged<Row>,Diagnostic>::Err(error:Diagnostic)=>{return 3;}};
   branch when{!tokens(source->displayPath,result)=>{return 3;},else=>unit};file=file+1;

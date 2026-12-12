@@ -10,6 +10,8 @@ from tools.lsp.server import Server
 
 
 class NativeServer(Server):
+    editor_profiles = (1,)
+
     def __init__(self, payload, identity, compiler):
         super().__init__(payload, identity)
         self.compiler = compiler

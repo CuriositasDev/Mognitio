@@ -29,6 +29,8 @@ from budget import MemoryBudget
 from projection import diagnostics_steps
 
 class Server:
+    editor_profiles = ()
+
     def __init__(self, payload, identity):
         self.payload, self.identity = payload, identity
         self.state, self.root = "created", None
@@ -138,6 +140,8 @@ class Server:
         self.response(id, {
             "serverInfo": {"name": "mognitio-lsp", "version": self.identity["version"]},
             "capabilities": {"positionEncoding": "utf-16",
+                **({"experimental": {"mognitio": {"editorProfiles": list(self.editor_profiles)}}}
+                   if self.editor_profiles else {}),
                 "textDocumentSync": {"openClose": True, "change": 1, "save": {"includeText": False}},
                 "semanticTokensProvider": {"legend": {"tokenTypes": legend, "tokenModifiers": modifiers},
                                           "full": True, "range": False},

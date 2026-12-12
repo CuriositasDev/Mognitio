@@ -21,6 +21,10 @@ class WorkerError(Exception):
     pass
 
 
+class WorkerLimit(WorkerError):
+    """A bounded worker channel exhausted its capacity."""
+
+
 @dataclass(frozen=True)
 class Reply:
     status: str
@@ -73,7 +77,7 @@ def validate(reply, profile, stage):
             start, end, line, column = (decimal(v, 999999999) for v in fields[index:index+4])
             if end < start or not line or not column:
                 raise WorkerError("Invalid diagnostic span")
-    elif reply.status == "analysis" and profile in ("syntax", "analysis"):
+    elif reply.status == "analysis" and profile in ("syntax", "analysis", "index", "inspect"):
         allowed = ("syntax",) if profile == "syntax" else ("checked", "partial")
         if not fields or fields[0] not in allowed:
             raise WorkerError("Invalid analysis completion state")
@@ -129,9 +133,9 @@ def send_body(sock, body):
 def request(compiler, build, profile, *, path="", generation="", timeout=None, on_ready=None, on_application=None):
     if not re.fullmatch("[0-9a-f]{64}", build):
         raise ValueError("Invalid compiler identity")
-    if profile not in ("identity", "analysis", "syntax", "tests", "build", "suite", "application"):
+    if profile not in ("identity", "analysis", "syntax", "index", "inspect", "tests", "build", "suite", "application"):
         raise ValueError("Unsupported worker profile")
-    if (bool(generation) != (profile in ("analysis", "syntax"))
+    if (bool(generation) != (profile in ("analysis", "syntax", "index", "inspect"))
             or (on_application is not None) != (profile == "application")
             or bool(path) != (profile != "identity") or (on_ready is not None) != (profile in ("build", "suite"))):
         raise ValueError("Incorrect worker request fields")
@@ -178,11 +182,11 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
                                 poll.unregister(key.fileobj)
                             diagnostics.extend(data)
                             if len(diagnostics) > MAX_DIAGNOSTIC:
-                                raise WorkerError("Compiler diagnostic stream exceeds limit")
+                                raise WorkerLimit("Compiler diagnostic stream exceeds limit")
                             continue
                         data, ancillary, flags, address = parent.recvmsg(MAX_PACKET)
                         if flags & socket.MSG_TRUNC:
-                            raise WorkerError("Oversized compiler response packet")
+                            raise WorkerLimit("Oversized compiler response packet")
                         if not data:
                             poll.unregister(parent)
                             continue
@@ -222,7 +226,7 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
                             else:
                                 raise WorkerError("Unexpected control packet in compiler result")
                             if len(wire) > MAX_REPLY:
-                                raise WorkerError("Compiler response exceeds limit")
+                                raise WorkerLimit("Compiler response exceeds limit")
             code = process.wait(timeout=remaining())
             if code or diagnostics or not greeted or admission is not None:
                 raise WorkerError(f"Compiler worker failed (exit {code}): {bytes(diagnostics)!r}")

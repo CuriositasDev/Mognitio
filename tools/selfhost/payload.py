@@ -24,9 +24,12 @@ for group, modules in {
     for name in modules:
         path = f"tools/{group}/{name}.py"
         SOURCES[path] = path
+SEED_SOURCES = SOURCES.copy()
+for module in ("mcp_server", "mcp_query"):
+    path = f"tools/selfhost/{module}.py"
+    SOURCES[path] = path
 COMPILER = "runtime/compiler"
 HOST = "tools/selfhost/_application.abi3.so"
-MEMBERS = set(SOURCES) | {COMPILER, HOST, "identity.json", "inventory.json"}
 
 
 def canonical(value):
@@ -45,10 +48,12 @@ def file_info(path):
     return {"size":len(data), "sha256":sha(data), "mode":stat.S_IMODE(mode)}
 
 
-def payload_identity(root):
+def payload_identity(root, *, bootstrap_seed=False):
+    sources_expected = SEED_SOURCES if bootstrap_seed else SOURCES
+    members = set(sources_expected) | {COMPILER, HOST, "identity.json", "inventory.json"}
     paths = list(root.rglob("*"))
-    expected_dirs = {p.as_posix() for name in MEMBERS for p in Path(name).parents if p != Path(".")}
-    if {p.relative_to(root).as_posix() for p in paths} != MEMBERS | expected_dirs | {"payload.json"}:
+    expected_dirs = {p.as_posix() for name in members for p in Path(name).parents if p != Path(".")}
+    if {p.relative_to(root).as_posix() for p in paths} != members | expected_dirs | {"payload.json"}:
         raise ValueError("Native payload file closure mismatch")
     for subdir in expected_dirs:
         mode = (root / subdir).lstat().st_mode
@@ -58,9 +63,9 @@ def payload_identity(root):
         raise ValueError("Invalid payload manifest mode")
     manifest = json.loads((root / "payload.json").read_bytes())
     files = manifest["files"]
-    if manifest.get("schema") != 2 or set(files) != MEMBERS:
+    if manifest.get("schema") != 2 or set(files) != members:
         raise ValueError("Invalid native payload manifest")
-    for name in MEMBERS:
+    for name in members:
         info = file_info(root / name)
         bits = 0o755 if name in (COMPILER, "bin/mgn", "bin/mognitio-lsp") else 0o644
         if info != files[name] or info["mode"] != bits:
@@ -76,7 +81,7 @@ def payload_identity(root):
     if sha(canonical(inventory)) != inputs["source"]:
         raise ValueError("Source inventory identity mismatch")
     sources = {row["path"]: row for row in inventory}
-    for path, original in SOURCES.items():
+    for path, original in sources_expected.items():
         row = sources[original]
         if files[path]["sha256"] != row["sha256"] or files[path]["size"] != row["bytes"]:
             raise ValueError("Payload helper belongs to a different build: " + path)

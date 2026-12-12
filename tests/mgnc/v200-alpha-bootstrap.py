@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned 1.9/alpha compatibility cells and A12 with no seed or checkout mounted."""
+"""Pinned 1.9/2.0 compatibility cells and A12 with no seed or checkout mounted."""
 import argparse
 import hashlib
 import json
@@ -53,7 +53,9 @@ def digest(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--seed-payload', required=True, type=Path)
-    parser.add_argument('--alpha-payload', type=Path)
+    choices = parser.add_mutually_exclusive_group()
+    choices.add_argument('--alpha-payload', type=Path)
+    choices.add_argument('--beta-payload', type=Path)
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     args.output = args.output.resolve()
@@ -73,10 +75,13 @@ def main():
         return result
 
     seed = args.seed_payload.resolve()
-    alpha = args.alpha_payload.resolve() if args.alpha_payload else None
-    for version, payload in [('seed', seed)] + ([('alpha', alpha)] if alpha else []):
+    channel = 'beta' if args.beta_payload else 'alpha'
+    candidate = args.beta_payload or args.alpha_payload
+    if candidate:
+        candidate = candidate.resolve()
+    for version, payload in [('seed', seed)] + ([(channel, candidate)] if candidate else []):
         identity = json.loads((payload / 'identity.json').read_text())
-        assert identity['version'] == ('1.9.0' if version == 'seed' else '2.0.0-alpha'), identity['version']
+        assert identity['version'] == ('1.9.0' if version == 'seed' else '2.0.0-' + channel), identity['version']
         if version == 'seed':
             lock = json.loads((ROOT / 'packaging/alpha-seed.json').read_text())
             assert identity['build'] == lock['build'] and digest(payload / 'runtime/compiler') == lock['compilerSha256'], 'Unpinned seed compiler'
@@ -105,7 +110,7 @@ def main():
                 call('cross_version', version + '-' + name + '-run', [payload / 'bin/mgn', 'run', manifest], expected, stderr=expected_stderr)
                 call('cross_version', version + '-' + name + '-build', [payload / 'bin/mgn', 'build', manifest, '-o', executable])
                 call('cross_version', version + '-' + name + '-elf', [executable], expected, stderr=expected_stderr)
-    if not alpha:
+    if not candidate:
         report['pending'] = 'Alpha payload required for cross-version and A12 execution'
         save()
         print('V200_ALPHA_BOOTSTRAP_SEED_OK cases=' + str(len(list(fixtures()))) + ' alpha_pending=true')
@@ -140,7 +145,7 @@ def main():
             if Path(launcher).exists():
                 base += ['--ro-bind', '/dev/null', launcher]
         if payload:
-            base += ['--ro-bind', str(alpha), '/alpha']
+            base += ['--ro-bind', str(candidate), '/' + channel]
         return base + ['--'] + command
 
     forbidden = [str(seed / 'runtime/compiler'), str(ROOT / 'compiler/mgnc/mognitio.toml')]
@@ -154,18 +159,18 @@ print('isolated from seed, source and installed toolchains')
     paths = json.dumps([forbidden, list(map(str, hidden_dirs)), launchers])
     call('isolation', 'mount-attestation', isolated(['/usr/bin/python3', '-I', '-c', attest, paths]),
          stdout=b'isolated from seed, source and installed toolchains\n')
-    call('isolation', 'alpha-cli-run', isolated(['/alpha/bin/mgn', 'run', 'mognitio.toml']))
-    call('isolation', 'alpha-cli-build-one', isolated(['/alpha/bin/mgn', 'build', 'mognitio.toml', '-o', 'program']))
-    call('isolation', 'alpha-cli-build-two', isolated(['/alpha/bin/mgn', 'build', 'mognitio.toml', '-o', 'program'], 'two'))
+    call('isolation', channel + '-cli-run', isolated(['/' + channel + '/bin/mgn', 'run', 'mognitio.toml']))
+    call('isolation', channel + '-cli-build-one', isolated(['/' + channel + '/bin/mgn', 'build', 'mognitio.toml', '-o', 'program']))
+    call('isolation', channel + '-cli-build-two', isolated(['/' + channel + '/bin/mgn', 'build', 'mognitio.toml', '-o', 'program'], 'two'))
     first, second = work / 'one/program', work / 'two/program'
     assert first.read_bytes() == second.read_bytes(), 'Directory-dependent ELF generation'
     report['reproducible_elf_sha256'] = digest(first)
-    test = call('isolation', 'alpha-cli-test', isolated(['/alpha/bin/mgn', 'test', 'mognitio.toml']))
+    test = call('isolation', channel + '-cli-test', isolated(['/' + channel + '/bin/mgn', 'test', 'mognitio.toml']))
     assert b'total=1 passed=1 failed=0 errors=0' in test.stdout, test
     bare = ['bwrap', '--unshare-all', '--die-with-parent', '--new-session', '--clearenv', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--ro-bind', str(first), '/program', '--chdir', '/', '--', '/program']
     call('isolation', 'standalone-elf-no-compiler', bare)
 
-    child = subprocess.Popen(isolated(['/alpha/bin/mognitio-lsp', '--stdio']), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    child = subprocess.Popen(isolated(['/' + channel + '/bin/mognitio-lsp', '--stdio']), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     buffer = bytearray()
 
     def send(message):
@@ -225,7 +230,7 @@ print('isolated from seed, source and installed toolchains')
             child.wait()
     report['complete'] = True
     save()
-    print('V200_ALPHA_BOOTSTRAP_OK cross_version_cases=' + str(2 * len(list(fixtures()))) + ' isolated_cli=run,build,test,lsp standalone=true reproducible=true')
+    print('V200_' + channel.upper() + '_BOOTSTRAP_OK cross_version_cases=' + str(2 * len(list(fixtures()))) + ' isolated_cli=run,build,test,lsp standalone=true reproducible=true')
 
 
 if __name__ == '__main__':

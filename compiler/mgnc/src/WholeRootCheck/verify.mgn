@@ -56,7 +56,7 @@ let needsPoint:Function(Store,Body,Operation):Result<Bool,Diagnostic>=function(s
 // Use the unique reaching definition, walking backwards through copies.
 // 0 = unknown or multiple writers, 1 = immediate, 2 + source = copy.
 // A cycle has no literal witness. Memoize both success and failure.
-let trackedSlots:Function(Store,Body):Result<Paged<Bool>,Diagnostic>=function(store:Store,body:Body):Result<Paged<Bool>,Diagnostic>{
+public let trackedSlots:Function(Store,Body):Result<Paged<Bool>,Diagnostic>=function(store:Store,body:Body):Result<Paged<Bool>,Diagnostic>{
  var origins:Map=create();
  loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){
   loop over(block->operations as op:Operation){branch on op->output{Parent::None=>unit,Parent::Some(id:Int)=>{

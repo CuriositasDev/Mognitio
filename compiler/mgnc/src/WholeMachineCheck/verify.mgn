@@ -8,7 +8,9 @@ use Mgnc\WholePubMachine\{verify as publication};
 use Mgnc\WholeBinaryProof\{Proof,selected as checkedBinary,expected as binaryExpected};
 use Mgnc\WholeNumericResultCheck\{Expected,selected as checkedNumeric,expected as numericExpected};
 use Mgnc\WholeNumericProof\{bytes as numericBytes};
-use Mgnc\MathValue\{Integer,fits};
+use Mgnc\MathValue\{Integer};
+use Mgnc\TypeData\{Type};
+use Mgnc\WholeRootCheck\{trackedSlots};
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
 use Mgnc\Machine\{Code,Record,flush};
@@ -76,15 +78,10 @@ let straight:Function(Native,Body,Code,Operation,Int,Int,Int,Span):Result<Unit,D
  Result<Unit,Diagnostic>::Ok(unit)
 };
 let range:Function(List<Int>,Int,Int):List<Int>=function(values:List<Int>,start:Int,end:Int):List<Int>{var result:List<Int>=List<Int>[];var i:Int=branch when{start<0=>0,else=>start};let stop:Int=branch when{end>values->length()=>values->length(),else=>end};loop while(i<stop){branch on values->at(i){Result<Int,IndexError>::Ok(value:Int)=>{result=result->append(value);},Result<Int,IndexError>::Err(error:IndexError)=>unit};i=i+1;};result};
-// Prove the adjacent constant independently from the emitter. The pool
-// proof already established the complete literal encoding, including its tag.
-let checkAdjacent:Function(Block,Int,Operation,Fragment,Span):Result<Unit,Diagnostic>=function(block:Block,position:Int,op:Operation,part:Fragment,span:Span):Result<Unit,Diagnostic>{
- let prior:Operation=try atList<Operation>(block->operations,position-1);
- branch when{prior->code!="integer"||prior->unavailable->length()!=0||!(fits(try atList<Integer>(prior->wide,0),63,true))=>{
-  return Result<Unit,Diagnostic>::Ok(unit);
- },else=>unit};
+// The independent backwards root proof establishes the right operand's tag.
+// Check both the fast path and the fallback against the original operation.
+let checkConstant:Function(Operation,Fragment,Span):Result<Unit,Diagnostic>=function(op:Operation,part:Fragment,span:Span):Result<Unit,Diagnostic>{
  let right:Int=try atList<Int>(op->inputs,1);
- branch when{(try present(prior->output,span,"literal destination"))!=right=>{return Result<Unit,Diagnostic>::Ok(unit);},else=>unit};
  let name:String=op->code;let math:Bool=name=="add"||name=="sub";
  let base:Int=branch when{math=>17,else=>0};
  let left:Int=try atList<Int>(op->inputs,0);
@@ -166,6 +163,7 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
  };};
  var owner:Int=0;loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
   let body:Body=instance->body;let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);var blockId:Int=0;
+  let tracked:Paged<Bool>=try trackedSlots(plan->concrete->types,body);
   // Prologue must save every private callee-save register before any call.
   let first:Record=try lookup<Record>(code->records,(try get(labels,procedure->entry))+1);
   try require(same(range(first->bytes,0,12),List<Int>[85,72,137,229,83,65,84,65,85,65,86,65])&&(try atList<Int>(first->bytes,12))==87,span,"source callee-save prologue");
@@ -186,9 +184,12 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
      op->code=="integer"||op->code=="value-parameter"=>try lookup<Fragment>(integerFragments->parts,try get(integerFragments->sites,marker)),
      else=>try fragment(code,labels,marker,following,span)
     };
-    branch when{position>0&&op->inputs->length()==2&&op->unavailable->length()==0&&
+    branch when{op->inputs->length()==2&&op->unavailable->length()==0&&
      (op->code=="add"||op->code=="sub"||op->code=="eq"||op->code=="ne"||op->code=="lt"||op->code=="le"||op->code=="gt"||op->code=="ge")=>{
-     try checkAdjacent(block,position,op,part,span);
+     let right:Int=try atList<Int>(op->inputs,1);
+     branch when{!(try lookup<Bool>(tracked,right))&&(try lookup<Type>(plan->concrete->types->types,try slotType(body,right)))->kind==1=>{
+      try checkConstant(op,part,span);
+     },else=>unit};
     },else=>unit};
     branch when{try checkedBinary(plan->concrete->types,body,op)=>{try binary(plan,body,op,part,span);},else=>unit};
     branch when{try checkedNumeric(plan->concrete->types,body,op)=>{try numeric(plan,body,op,part,span);},else=>unit};
@@ -206,8 +207,19 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
      branch when{op->code=="product"||op->code=="variant"=>{var calls:Int=0;loop over(part->references as reference:Reference){branch when{reference->kind==2&&reference->offset>0&&(try atList<Int>(part->bytes,reference->offset-1))==232=>{calls=calls+1;try require(reference->target==10,span,"aggregate allocation helper");},else=>unit};};try require(calls==1,span,"aggregate initialization safepoint");},else=>unit};
     },else=>unit};position=position+1;
    };
-   let term:Terminator=block->terminator;branch when{term->code=="return"=>{
-    let following:Int=branch when{blockId+1<body->blocks->count=>procedure->blocks+blockId+1,else=>procedure->endLabel};let returned:Fragment=try fragment(code,labels,terminal,following,span);let slot:Int=try atList<Int>(term->inputs,0);
+   let term:Terminator=block->terminator;branch when{term->code=="jump"=>{
+    // Check the physical successor, without replaying the emitter's order.
+    let target:Int=procedure->blocks+(try atList<Int>(term->targets,0));
+    let site:Int=try get(labels,terminal);
+    let edge:Record=try lookup<Record>(code->records,site+1);
+    try require(site>=0&&edge->target==target&&((edge->kind==1&&edge->bytes->length()==0)||(edge->kind==2&&same(edge->bytes,List<Int>[233]))),span,"machine jump successor");
+   },term->code=="return"=>{
+    let site:Int=try get(labels,terminal);
+    // Three memory displacements, stack extent, and a raw pop/ret suffix.
+    let following:Record=try lookup<Record>(code->records,site+6);
+    try require(site>=0&&following->kind==1&&(following->target==procedure->endLabel||(following->target>=procedure->blocks&&following->target<procedure->blocks+body->blocks->count)),span,"machine return boundary");
+    let returned:Fragment=try fragment(code,labels,terminal,following->target,span);
+    let slot:Int=try atList<Int>(term->inputs,0);
     var expected:List<Int>=append(List<Int>[72,139,133],bytes(-72-slot*8,4));expected=append(expected,List<Int>[72,139,149,192,255,255,255,73,137,151,0,0,0,0,72,129,196]);expected=append(expected,bytes(procedure->frame->extent-40,4));expected=append(expected,List<Int>[65,95,65,94,65,93,65,92,91,93,195]);
     try require(returned->references->length()==0&&same(returned->bytes,expected),span,"nonallocating return handoff and callee-save restore");
    },else=>unit};blockId=blockId+1;

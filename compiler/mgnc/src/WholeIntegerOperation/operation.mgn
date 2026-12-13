@@ -1,23 +1,12 @@
 namespace Mgnc\WholeIntegerOperation;
-use Mgnc\Data\{Diagnostic,lookup};
-use Mgnc\WholeIR\{Body,Block,Operation};
-use Mgnc\Syntax\{Parent};
+use Mgnc\Data\{Diagnostic};
+use Mgnc\WholeIR\{Operation};
 use Mgnc\Tables\{atList};
-use Mgnc\WholeEffects\{immediateLiteral};
+use Mgnc\PruneMemo\{Map,get};
 use Mgnc\WholeChecks\{require};
 use Mgnc\Machine\{Code,jump,raw};
 use Mgnc\WholeX64\{constant,condition};
 use Mgnc\WholeInteger\{addLabel,subLabel,mulLabel,divLabel,remLabel,compareLabel,negateLabel};
-// The preceding instruction in this block must have just written this
-// operand. No other predecessor or redefinition can enter between them.
-let adjacent:Function(Body,Int,Int,Operation):Result<Bool,Diagnostic>=function(body:Body,block:Int,position:Int,op:Operation):Result<Bool,Diagnostic>{
- branch when{position==0||op->inputs->length()!=2=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
- let previous:Operation=try atList<Operation>((try lookup<Block>(body->blocks,block))->operations,position-1);
- branch on previous->output{
-  Parent::None=>Result<Bool,Diagnostic>::Ok(false),
-  Parent::Some(slot:Int)=>Result<Bool,Diagnostic>::Ok(previous->code=="integer"&&previous->unavailable->length()==0&&slot==(try atList<Int>(op->inputs,1))&&(try immediateLiteral(previous)))
- }
-};
 // The right operand in RCX is a proven small integer. Test the low bit
 // of RAX, retaining both inputs until the last possible overflow branch.
 // The local jumps skip fixed byte sequences, including a five-byte call.
@@ -32,15 +21,18 @@ let arithmetic:Function(Code,Bool):Code=function(initial:Code,add:Bool):Code{
  };
  jump(code,List<Int>[232],branch when{add=>addLabel,else=>subLabel})
 };
-public let emit:Function(Code,Body,Int,Int,Operation):Result<Code,Diagnostic>=function(initial:Code,body:Body,block:Int,position:Int,op:Operation):Result<Code,Diagnostic>{
+// Use the same single-definition proof as root projection. Lowering often
+// puts a literal and its consumer in different blocks.
+public let emit:Function(Code,Operation,Map):Result<Code,Diagnostic>=function(initial:Code,op:Operation,proven:Map):Result<Code,Diagnostic>{
+ let small:Bool=op->inputs->length()==2&&(try get(proven,try atList<Int>(op->inputs,1)))>=0;
  let name:String=op->code;var code:Code=initial;
  branch when{
-  (name=="add"||name=="sub")&&(try adjacent(body,block,position,op))=>{code=arithmetic(code,name=="add");},
+  (name=="add"||name=="sub")&&small=>{code=arithmetic(code,name=="add");},
   name=="add"||name=="sub"||name=="mul"||name=="div"||name=="rem"||name=="neg"=>{
    code=jump(code,List<Int>[232],branch when{name=="add"=>addLabel,name=="sub"=>subLabel,name=="mul"=>mulLabel,name=="div"=>divLabel,name=="rem"=>remLabel,else=>negateLabel});
   },else=>{
    try require(name=="eq"||name=="ne"||name=="lt"||name=="le"||name=="gt"||name=="ge",op->origin->span,"unknown ordinary integer operation");
-   branch when{try adjacent(body,block,position,op)=>{
+   branch when{small=>{
     // test al,1 / jz slow / cmp rax,rcx / jmp flags
     code=raw(code,List<Int>[168,1,116,5,72,57,200,235,8]);
     code=jump(code,List<Int>[232],compareLabel);code=raw(code,List<Int>[72,133,192]);

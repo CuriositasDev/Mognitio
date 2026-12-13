@@ -22,7 +22,7 @@ let selected:Function(Map,List<Int>,Int,Span):Result<List<Int>,Diagnostic>=funct
 // incoming value and just one writer, this writer dominates each reachable
 // read. Whole IR slots have no address stores. Propagate only along copies.
 type Edge=product{destination:Int;previous:Int;};
-let immediates:Function(Store,Body):Result<Map,Diagnostic>=function(store:Store,body:Body):Result<Map,Diagnostic>{
+public let immediates:Function(Store,Body):Result<Map,Diagnostic>=function(store:Store,body:Body):Result<Map,Diagnostic>{
  var sole:Map=create();var heads:Map=create();var edges:Paged<Edge>=empty<Edge>();var queue:Paged<Int>=empty<Int>();
  loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){
   loop over(block->operations as op:Operation){branch on op->output{Parent::None=>unit,Parent::Some(id:Int)=>{

@@ -57,6 +57,8 @@ def verify(graph, payload, seed, output, rc=False):
 
         # Assertion sites embed the input spelling in the ELF. Supply the same
         # relative path from separate generation directories for a byte comparison.
+        if rc:
+            run("v200-rc-operations", "--payload", current)
         run("v200-alpha-integers", "--compiler", current / COMPILER, "--output", "integers")
         run("v200-alpha-bootstrap", "--seed-payload", seed, "--rc-payload" if rc else "--beta-payload", current, "--output", folder / "migration")
         run("v200-alpha-commands", "--rc" if rc else "--beta", "--payload", current)

@@ -24,7 +24,7 @@ def prepared(path,mutation=None,fail=False):
  matches=0
  for i in range(start,next(j for j,r in enumerate(rows) if r['kind']==1 and r['target']==15)):
   row=rows[i];b=bytes(row['bytes'])
-  if mutation=='threshold' and row['kind']==3 and row['value']==64*M:
+  if mutation=='threshold' and row['kind']==3 and row['value']==2*M:
    assert rows[i+1]['kind']==2 and bytes(rows[i+1]['bytes'])==bytes.fromhex('0f86')
    rows[i+1]['bytes']=list(bytes.fromhex('0f82'));matches+=1
   elif mutation in ['ignore-cap','ignore-stress'] and row['kind']==3 and row['value']==(184 if mutation=='ignore-cap' else 152) and b==bytes.fromhex('498b87'):
@@ -66,8 +66,18 @@ def one(path,mutation,mapped,sizes,request,grow,cap=0,stress=0,fail=False):
 def execute(path,mutation):
  resource.setrlimit(resource.RLIMIT_CORE,(0,0))
  cases=[
-  (64*M-8,[64],48,False,0,0,False),
-  (64*M,[64],48,False,0,0,False),
+  (2*M-8,[64],48,False,0,0,False),
+  (2*M,[64],48,False,0,0,False),
+  (2*M+8,[64],48,True,0,0,False),
+  (3*M,[552],552,False,1<<60,0,False),
+  (3*M,[552],552,False,0,1,False),
+  (3*M,[552],552,False,0,0,True),
+  # Only the 552-byte tail fits, despite more than an eighth free.
+  (3*M,[512]*800+[552],552,True,0,0,False),
+  (3*M,[3*M//8],552,False,0,0,False),
+  (3*M,[3*M//8-8],552,True,0,0,False),
+  (64*M-8,[64],48,True,0,0,False),
+  (64*M,[64],48,True,0,0,False),
   (64*M+8,[64],48,True,0,0,False),
   (65*M,[64],48,False,1<<60,0,False),
   (65*M,[64],48,False,0,1,False),
@@ -98,7 +108,7 @@ def main():
   elif mutation:assert r.returncode!=0 and b'reserve oracle' in r.stderr and b'mutation membership' not in r.stderr,(mutation,r.returncode,r.stderr)
   else:assert r.returncode==0,(r.returncode,r.stderr)
   rows.append(dict(mutation=mutation,exit=r.returncode,status='Passed'))
- for mapped in [64*M+8,513*M,2**31]:
+ for mapped in [2*M+8,64*M+8,513*M,2**31]:
   cmd=[sys.executable,'-B',str(Path(__file__).resolve()),'--records',str(a.records),'--mandatory-failure','--mandatory-mapped',str(mapped)]
   r=subprocess.run(cmd,capture_output=True,timeout=5)
   name='mandatory-failure-'+str(mapped)
@@ -106,5 +116,5 @@ def main():
   assert r.returncode==91 and not r.stderr,('mandatory failure',mapped,r.returncode,r.stderr)
   rows.append(dict(mutation='mandatory-mmap-failure',mapped=mapped,exit=r.returncode,status='Passed'))
  (a.output/'receipt.json').write_text(json.dumps(dict(status='Passed',rows=rows,records_sha256=hashlib.sha256(a.records.read_bytes()).hexdigest(),validator_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()),indent=2)+'\n')
- print('POST_COLLECTION_RESERVE_OK controls=11')
+ print(f'POST_COLLECTION_RESERVE_OK controls={len(rows)}')
 if __name__=='__main__':main()

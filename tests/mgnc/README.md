@@ -388,7 +388,7 @@ Run v180-prune-storage.py --source compiler/mgnc --baseline BASELINE_SOURCE
 The 521-node shared chain crosses both the eight-frame page and 64-page
 storage boundaries. The test records source, validator and producer identities.
 
-V180-post-collection-reserve.py checks the separate 64 MiB optional-reserve
+v180-post-collection-reserve.py checks the separate 2 MiB optional-reserve
 boundary, capped/stress behavior, fitting-space fragmentation and mapping
 failures with seven mutation controls. V180-arena-capacity.py retains its
 independent 512 MiB capacity boundary. Both consume actual emitted records

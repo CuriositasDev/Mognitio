@@ -143,7 +143,6 @@ let liveWord:Function(Graph,Reads,Int,Span):Result<Work,Diagnostic>=function(gra
   };
  };Result<Work,Diagnostic>::Ok(work)
 };
-let bitmap:Function(Body,List<Bits<64>>,Span):Result<Unit,Diagnostic>=function(body:Body,actual:List<Bits<64>>,span:Span):Result<Unit,Diagnostic>{try require(actual->length()==(body->slots->count+63)/64,span,"root bitmap shape");var slot:Int=body->slots->count;loop while(slot<actual->length()*64){try require((try wordAt(actual,slot/64,span))->and(try mask(slot,span))==Bits<64>{0},span,"root bitmap padding");slot=slot+1;};Result<Unit,Diagnostic>::Ok(unit)};
 let bitmapShape:Function(Body,List<Bits<64>>,Span):Result<Unit,Diagnostic>=function(body:Body,actual:List<Bits<64>>,span:Span):Result<Unit,Diagnostic>{try require(actual->length()==(body->slots->count+63)/64,span,"root bitmap shape");Result<Unit,Diagnostic>::Ok(unit)};
 public let verify:Function(Store,Body,Frame):Result<Unit,Diagnostic>=function(store:Store,body:Body,frame:Frame):Result<Unit,Diagnostic>{
  let span:Span=(try lookup<Block>(body->blocks,body->entry))->terminator->origin->span;try require(frame->slots>=0&&frame->slots<=268435440&&frame->outgoing>=8&&frame->outgoing<=268435440-frame->slots,span,"frame size bounds");try require(frame->slots==body->slots->count&&frame->extent%16==0&&frame->extent>=64+frame->slots*8+frame->outgoing*8&&frame->extent<2147483648,span,"frame layout or alignment");
@@ -152,7 +151,7 @@ public let verify:Function(Store,Body,Frame):Result<Unit,Diagnostic>=function(st
   branch when{op->code=="call"||op->code=="field-call"||op->code=="dispatch"=>{try bitmapShape(body,point->handoff,span);checkpoints=push<Checkpoint>(checkpoints,Checkpoint{position:position+1,ignored:branch on op->output{Parent::None=>-1,Parent::Some(slot:Int)=>slot},bitmap:point->handoff});},else=>{try require(point->handoff->length()==0,span,"unexpected call handoff bitmap");}};
  };};
  var expectedPoints:Int=0;var maximum:Int=8;loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){loop over(block->operations as op:Operation){branch when{try needsPoint(store,body,op)=>{expectedPoints=expectedPoints+1;},else=>unit};branch when{op->inputs->length()+4>maximum=>{maximum=op->inputs->length()+4;},else=>unit};};};};try require(expectedPoints==frame->points->count,span,"missing allocation root point");try require(frame->outgoing==maximum&&frame->extent==((64+body->slots->count*8+maximum*8+15)/16)*16,span,"outgoing argument capacity");
- var mismatch:Int= -1;var missing:Bool=false;var word:Int=0;
+ var mismatch:Int= -1;var missing:Bool=false;var padding:Bool=false;var word:Int=0;
  loop while(word<frame->entry->length()){
   let work:Work=try liveWord(graph,reads,word,span);var ordinal:Int=0;
   loop over(checkpoints->pages->append(checkpoints->tail) as checks:List<Checkpoint>){loop over(checks as check:Checkpoint){
@@ -162,15 +161,20 @@ public let verify:Function(Store,Body,Frame):Result<Unit,Diagnostic>=function(st
    let actual:Bits<64>=try wordAt(check->bitmap,word,span);
    branch when{actual!=expected&&(mismatch<0||ordinal<mismatch)=>{
     // Find the first differing real slot. Padding has its own diagnostic.
+    // Seeds and kills use real slots only, so any remaining difference
+    // must be nonzero padding. Never rescan padding on a matching word.
+    mismatch=ordinal;padding=true;
     var id:Int=word*64;
     loop while(id<body->slots->count&&id<(word+1)*64){
      let bit:Bits<64>=try mask(id,span);
-     branch when{expected->and(bit)!=actual->and(bit)=>{mismatch=ordinal;missing=expected->and(bit)!=Bits<64>{0};break;},else=>unit};
+     branch when{expected->and(bit)!=actual->and(bit)=>{padding=false;missing=expected->and(bit)!=Bits<64>{0};break;},else=>unit};
      id=id+1;
     };
    },else=>unit};ordinal=ordinal+1;
   };};word=word+1;
  };
- // Preserve checkpoint, then slot, then padding diagnostic priority.
- var ordinal:Int=0;loop over(checkpoints->pages->append(checkpoints->tail) as checks:List<Checkpoint>){loop over(checks as check:Checkpoint){try require(ordinal!=mismatch,span,branch when{missing=>"missing live managed root",else=>"dead or scalar root retained"});try bitmap(body,check->bitmap,span);ordinal=ordinal+1;};};Result<Unit,Diagnostic>::Ok(unit)
+ // Word traversal visits lower slots first. Only an earlier checkpoint
+ // can replace a mismatch, including a padding-only mismatch.
+ try require(mismatch<0,span,branch when{padding=>"root bitmap padding",missing=>"missing live managed root",else=>"dead or scalar root retained"});
+ Result<Unit,Diagnostic>::Ok(unit)
 };

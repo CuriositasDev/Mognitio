@@ -16,7 +16,7 @@ assert result.stdout.count(b"V160_ROOT_MUTANT ")==9 and result.stdout.count(b"V1
 # Alpha adds the reserved bigint leaf and the ordinary Int layout to the
 # historical 76 descriptors; the unchanged fixture still owns 52 instances.
 assert b"V160_RUNTIME_PLAN_OK instances=52 descriptors=78 rejected=17\n" in result.stdout
-assert b"RC2_INTEGER_ROOTS_OK signs=2 rejected=14\n" in result.stdout
+assert b"RC2_INTEGER_ROOTS_OK signs=2 rejected=16\n" in result.stdout
 assert b"V160_HANDOFF_ROOTS_OK plans=4 rejected=16\n" in result.stdout
 assert b"V160_ROOT_DIFFERENTIAL_OK graphs=152 rejected=456\n" in result.stdout
 (args.output/"results.log").write_bytes(result.stdout);print(result.stdout.decode(),end="")

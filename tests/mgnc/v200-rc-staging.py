@@ -99,6 +99,31 @@ class Staging(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "generation options"):
             build(None, None, None, "rc", False)
 
+    def test_payload_rechecks_real_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "producer"
+            shutil.copytree(rc1, root)
+            original = prerelease.payload_identity(root)
+            self.assertEqual(original["version"], "2.0.0-rc.1")
+            # Same length, permissions and mtime. Exercise a non-first hash
+            # chunk, the final chunk, and each parsed metadata document.
+            for member in (COMPILER, "inventory.json", "identity.json", "host-lock.json"):
+                path = root / member
+                info = path.stat()
+                for offset in ([1024 * 1024 + 5, info.st_size - 1] if member == COMPILER else [0]):
+                    with path.open("r+b") as stream:
+                        stream.seek(offset)
+                        byte = stream.read(1)
+                        stream.seek(offset)
+                        stream.write(bytes([byte[0] ^ 1]))
+                    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    with self.assertRaisesRegex(ValueError, "Payload component mismatch"):
+                        prerelease.payload_identity(root)
+                    with path.open("r+b") as stream:
+                        stream.seek(offset)
+                        stream.write(byte)
+            self.assertEqual(prerelease.payload_identity(root), original)
+
     def test_pinned_rc1(self):
         _, producer = qualified_producer(rc1, "rc")
         self.assertEqual(producer["version"], "2.0.0-rc.1")

@@ -78,7 +78,8 @@ def main():
         def terminated():
             try:
                 return child_status.read_text().split()[2] == "Z"
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # The reaper can remove the child between open and read.
                 return True
         deadline = time.monotonic() + 1
         while not terminated() and time.monotonic() < deadline:

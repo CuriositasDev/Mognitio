@@ -100,7 +100,11 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
 
    loop over(block->operations as op:Operation){
     let following:Int=branch when{position+1<markers->length()=>try atList<Int>(markers,position+1),else=>terminal};
-    let marker:Int=try atList<Int>(markers,position);let cached:Int=try get(integerFragments->sites,marker);let part:Fragment=branch when{cached>=0=>try lookup<Fragment>(integerFragments->parts,cached),else=>try fragment(code,labels,marker,following,span)};
+    let marker:Int=try atList<Int>(markers,position);
+    let part:Fragment=branch when{
+     op->code=="integer"||op->code=="value-parameter"=>try lookup<Fragment>(integerFragments->parts,try get(integerFragments->sites,marker)),
+     else=>try fragment(code,labels,marker,following,span)
+    };
     branch when{try checkedBinary(plan->concrete->types,body,op)=>{try binary(plan,body,op,part,span);},else=>unit};
     branch when{try checkedNumeric(plan->concrete->types,body,op)=>{try numeric(plan,body,op,part,span);},else=>unit};
      branch when{op->code=="typed-integer"=>{try require(op->wide->length()==1&&part->references->length()==0&&part->bytes->length()==17,span,"numeric literal instruction shape");let expected:List<Int>=append(List<Int>[72,184],try numericBytes(try atList<Integer>(op->wide,0),op->origin->span));try require(same(range(part->bytes,0,10),expected),span,"numeric literal word encoding");},else=>unit};let length:Int=part->bytes->length();try require(length>0,span,"missing emitted source operation");

@@ -1,0 +1,44 @@
+namespace App;
+type Pair=product{first:Int;second:Int;};
+let keep:Function(Int):Function():Int=function(value:Int):Function():Int{function():Int{value}};
+let exercise:Function(Int,Int):Unit=function(low:Int,high:Int):Unit{
+ assert low-1==-4611686018427387905;
+ assert high+1==4611686018427387904;
+ assert (low-1)+1==low&&(high+1)-1==high;
+ assert high-low==9223372036854775807&&low-high==-9223372036854775807;
+ assert high+low==-1&&low+high==-1;
+ assert high+0==high&&low-0==low;
+ var value:Int=high;
+ var index:Int=0;
+ loop while(index<8){
+  value=value+1;assert value>high&&value!=high;
+  value=value-1;assert value==high;
+  value=low;value=value-1;assert value<low&&value!=low;
+  value=value+1;assert value==low;
+  value=high;index=index+1;
+ };
+ unit
+};
+let retained:Function(Bool):Unit=function(large:Bool):Unit{
+ let choice:Int=branch when{large=>18446744073709551617,else=>7};
+ let expected:Int=branch when{large=>18446744073709551617,else=>7};
+ let pair:Pair=Pair{first:choice,second:choice+1};
+ let saved:Function():Int=keep(choice);
+ let values:List<Int>=List<Int>[choice,choice+1];
+ var index:Int=0;
+ loop while(index<32){
+  let temporary:Int=(18446744073709551617+index)*(index+1);
+  assert temporary>index;index=index+1;
+ };
+ assert pair->first==expected&&pair->second==expected+1;
+ assert saved()==expected&&values->length()==2;
+ branch on values->at(0){Result<Int,IndexError>::Ok(v:Int)=>{assert v==expected;},Result<Int,IndexError>::Err(error:IndexError)=>{assert false;}};
+ branch on values->at(1){Result<Int,IndexError>::Ok(v:Int)=>{assert v+saved()==expected*2+1;},Result<Int,IndexError>::Err(error:IndexError)=>{assert false;}};
+ unit
+};
+let main:Function(List<String>):Int=function(args:List<String>):Int{
+ assert 4611686018427387903+1==4611686018427387904;
+ assert -4611686018427387904-1==-4611686018427387905;
+ exercise(-4611686018427387904,4611686018427387903);
+ retained(false);retained(true);0
+};

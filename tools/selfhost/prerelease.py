@@ -5,13 +5,11 @@ import os
 import platform
 import signal
 import stat
-import sys
 import time
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
-import tempfile
 
 from tools.selfhost.bootstrap import validate_frozen
 from tools.selfhost.freeze import freeze

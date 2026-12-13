@@ -1,7 +1,12 @@
-"""Generate and compare two native compiler generations from a pinned prerelease."""
+"""Generate and verify pinned prerelease compiler generations."""
 import filecmp
 import json
 import os
+import platform
+import signal
+import stat
+import sys
+import time
 from pathlib import Path
 import runpy
 import shutil
@@ -32,14 +37,16 @@ def qualified_producer(seed, mode):
 # Check the actual mount namespace immediately before starting the producer.
 VERIFY_ISOLATION = """
 import os, sys
-for path in sys.argv[1:3]:
+paths = sys.argv[1:sys.argv.index("--")]
+for path in paths:
     if os.path.lexists(path):
         raise SystemExit("Original bootstrap input visible inside sandbox")
-os.execv(sys.argv[3], sys.argv[3:])
+args = sys.argv[sys.argv.index("--") + 1:]
+os.execv(args[0], args)
 """
 
 
-def generate(seed, work, command, isolate, original_producer):
+def generate(seed, work, command, isolate, original_producer, forbidden=()):
     if not isolate:
         subprocess.run([seed / "bin/mgn", *command], cwd=work / "inputs", check=True,
                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(work)})
@@ -65,11 +72,34 @@ def generate(seed, work, command, isolate, original_producer):
     for path in map(Path, ("/usr/bin/mgn", "/usr/bin/mognitio-lsp", "/usr/bin/sbcl")):
         if path.exists() and not any(path.is_relative_to(parent) for parent in hidden):
             launcher.extend(["--ro-bind", "/dev/null", path])
-    subprocess.run([*launcher, "--ro-bind", seed, "/producer", "--bind", work, "/work",
+    invocation = [*launcher, "--ro-bind", seed, "/producer", "--bind", work, "/work",
                     "--ro-bind", work / "inputs", "/work/inputs", "--chdir", "/work/inputs",
                     "--", "/usr/bin/python3", "-I", "-S", "-c", VERIFY_ISOLATION,
-                    original_producer / COMPILER, ROOT / "compiler/mgnc/mognitio.toml",
-                    "/producer/bin/mgn", *command], check=True)
+                    *map(str, [original_producer / COMPILER, ROOT / "compiler/mgnc/mognitio.toml", *forbidden]),
+                    "--", "/producer/bin/mgn", *command]
+    resources = work / "resources.json"
+    started = time.monotonic()
+    child = subprocess.Popen(["/usr/bin/time", "-f", '{"wallSeconds":%e,"maxRssKiB":%M,"exitCode":%x}',
+                              "-o", str(resources), *invocation], start_new_session=True)
+    status = child.wait()
+    remaining = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal():
+            try:
+                fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                if int(fields[2]) == child.pid:
+                    remaining.append(int(entry.name))
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+    usage = json.loads(resources.read_text()) if status == 0 else {}
+    usage.update(exitCode=status, elapsedSeconds=time.monotonic() - started, remainingProcesses=remaining)
+    resources.write_bytes(canonical(usage) + b"\n")
+    if remaining:
+        os.killpg(child.pid, signal.SIGKILL)
+        raise ValueError("Generation left residual processes")
+    if status:
+        raise subprocess.CalledProcessError(status, invocation)
+    return usage
 
 
 def build(seed, graph, destination, mode, isolate):
@@ -83,51 +113,94 @@ def build(seed, graph, destination, mode, isolate):
     graph.mkdir(parents=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
     os.umask(0o022)
-    receipt_path = graph / ("beta-receipt.json" if mode == "rc" else "alpha-receipt.json")
+    receipt_path = graph / ("rc1-receipt.json" if mode == "rc" else "alpha-receipt.json")
     receipt_path.write_bytes(canonical(receipt) + b"\n")
     source = graph / "inputs"
     freeze(ROOT, source, receipt_path, mode=mode)
     frozen = validate_frozen(source)
     stage = runpy.run_path(str(source / "scripts/build-native-toolchain.py"))["stage_payload"]
     edges = {}
-    with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
-        for role in ("B", "C"):
-            work = graph / role
-            work.mkdir()
-            inputs = work / "inputs"
-            shutil.copytree(source, inputs, symlinks=True)
-            if validate_frozen(inputs) != frozen:
-                raise ValueError("Generation inputs changed")
-            output = work / "compiler"
-            command = ["build", "compiler/mgnc/mognitio.toml", "-o", "../compiler"]
-            print(f"Building {role} with {producer['version']}", flush=True)
-            generate(seed, work, command, isolate, original_producer)
-            if validate_frozen(inputs) != frozen:
-                raise ValueError("Frozen inputs changed during generation")
-            image = file_info(output)
-            if role == "C" and (edges["B"]["output"] != image or
-                                not filecmp.cmp(graph / "B/compiler", output, shallow=False)):
-                raise ValueError("Compiler B and C differ")
-            payload = Path(scratch) / role
-            stage(inputs, payload, seed / HOST, frozen, output, input_mode=0o700)
-            edges[role] = {
-                "producer": producer["build"], "producerCompiler": file_info(seed / COMPILER),
-                "adapter": file_info(seed / HOST), "build": frozen["build"], "command": command,
-                "source": frozen["inputs"]["source"], "output": image, "isolated": isolate,
-                "payloadManifest": file_info(payload / "payload.json"),
-            }
-            (work / "generation.json").write_bytes(canonical(edges[role]) + b"\n")
-            producer = payload_identity(payload)
-            seed = payload
-        if edges["B"]["payloadManifest"] != edges["C"]["payloadManifest"]:
-            raise ValueError("Generation payloads differ")
-        (graph / "generations.json").write_bytes(canonical(edges) + b"\n")
-        (Path(scratch) / "B").rename(destination)
+    roles = ("B", "C", "D") if mode == "rc" else ("B", "C")
+    host = {"system": platform.platform(), "python": platform.python_version(),
+            "bwrap": file_info(Path(shutil.which("bwrap"))) if isolate else None,
+            "timer": file_info(Path("/usr/bin/time")) if isolate else None}
+    forbidden = []
+    for role in roles:
+        work = graph / role
+        work.mkdir()
+        inputs = work / "inputs"
+        shutil.copytree(source, inputs, symlinks=True)
+        if validate_frozen(source) != frozen or validate_frozen(inputs) != frozen:
+            raise ValueError("Generation inputs changed")
+        producer_identity = payload_identity(seed, bootstrap_seed=mode != "rc" and role == "B")
+        if producer_identity != producer:
+            raise ValueError("Producer changed before generation")
+        producer_compiler, adapter = file_info(seed / COMPILER), file_info(seed / HOST)
+        output = work / "compiler"
+        command = ["build", "compiler/mgnc/mognitio.toml", "-o", "../compiler"]
+        print(f"Building {role} with {producer['version']}", flush=True)
+        usage = generate(seed, work, command, isolate, original_producer, forbidden)
+        if (validate_frozen(source) != frozen or validate_frozen(inputs) != frozen
+                or payload_identity(seed, bootstrap_seed=mode != "rc" and role == "B") != producer):
+            raise ValueError("Generation inputs changed during generation")
+        image = file_info(output)
+        if image["mode"] != 0o700:
+            raise ValueError("Unexpected raw compiler mode")
+        previous = "C" if mode == "rc" else "B"
+        if role == ("D" if mode == "rc" else "C") and (
+                edges[previous]["output"] != image or
+                not filecmp.cmp(graph / previous / "compiler", output, shallow=False)):
+            raise ValueError("Self-built compiler generations differ")
+        payload = graph / "payloads" / role
+        stage(inputs, payload, seed / HOST, frozen, output, input_mode=0o700)
+        tree = payload_tree(payload)
+        edges[role] = {
+            "producer": producer["build"], "producerCompiler": producer_compiler,
+            "adapter": adapter, "build": frozen["build"], "command": command,
+            "source": frozen["inputs"]["source"], "output": image, "isolated": isolate,
+            "payloadManifest": file_info(payload / "payload.json"),
+        }
+        if mode == "rc":
+            edges[role].update(producerIdentity=producer, host=host, resources=usage,
+                               isolation={"forbidden": list(map(str, [original_producer / COMPILER,
+                                   ROOT / "compiler/mgnc/mognitio.toml", *forbidden])),
+                                          "producer": "/producer", "network": False},
+                               payloadTree=tree)
+        (work / "generation.json").write_bytes(canonical(edges[role]) + b"\n")
+        forbidden.append(seed / COMPILER)
+        producer, seed = payload_identity(payload), payload
+    chosen = "C" if mode == "rc" else "B"
+    compared = "D" if mode == "rc" else "C"
+    if payload_tree(graph / "payloads" / chosen) != payload_tree(graph / "payloads" / compared):
+        raise ValueError("Generation payloads differ")
+    (graph / "generations.json").write_bytes(canonical(edges) + b"\n")
+    if mode == "rc":
+        (graph / "transition.json").write_bytes(canonical({
+            "from": "B", "to": "C", "sameCompiler": edges["B"]["output"] == edges["C"]["output"],
+            "before": edges["B"]["output"], "after": edges["C"]["output"],
+        }) + b"\n")
+        verify_rc(graph, graph / "payloads/C", payload_identity(graph / "payloads/C"))
+    shutil.copytree(graph / "payloads" / chosen, destination)
     print(destination)
 
 
+def payload_tree(root):
+    """Inventory all bytes, member types and permission bits, including directories."""
+    result = {}
+    for path in [root, *sorted(root.rglob("*"))]:
+        mode = path.lstat().st_mode
+        name = path.relative_to(root).as_posix()
+        if stat.S_ISREG(mode):
+            result[name] = dict(type="file", **file_info(path))
+        elif stat.S_ISDIR(mode):
+            result[name] = dict(type="directory", mode=stat.S_IMODE(mode))
+        else:
+            raise ValueError("Unexpected distribution member type")
+    return result
+
+
 def verify_rc(graph, payload, identity):
-    """Require both isolated generations, not just a candidate version string."""
+    """Reconstruct B, C and D; require the selected C and its exact fixed point D."""
     frozen = validate_frozen(graph / "inputs")
     lock = json.loads((ROOT / "packaging/rc-seed.json").read_bytes())
     seed = {key: value for key, value in lock["receipt"].items() if key != "schema"}
@@ -135,24 +208,76 @@ def verify_rc(graph, payload, identity):
     if (identity.get("schema") != 2 or inputs != frozen["inputs"] or inputs["dirty"]
             or inputs["mode"] != "rc" or inputs["seed"] != seed
             or identity["version"] != lock["candidate"] or identity["version"] != frozen["version"]
-            or identity["build"] != frozen["build"]):
+            or identity["build"] != frozen["build"] or payload_identity(payload) != identity
+            or json.loads((graph / "rc1-receipt.json").read_bytes()) != lock["receipt"]):
         raise ValueError("Expected the pinned RC build and its unmodified graph")
     edges = json.loads((graph / "generations.json").read_bytes())
-    image = file_info(payload / COMPILER)
-    expected = {
-        "adapter": file_info(payload / HOST), "build": frozen["build"],
-        "command": ["build", "compiler/mgnc/mognitio.toml", "-o", "../compiler"],
-        "source": inputs["source"], "output": dict(image, mode=0o700),
-        "isolated": True, "payloadManifest": file_info(payload / "payload.json"),
-    }
-    if set(edges) != {"B", "C"}:
-        raise ValueError("Incomplete RC graph")
+    if list(edges) != ["B", "C", "D"]:
+        raise ValueError("Incomplete or unordered RC graph")
     producer = lock["build"]
     compiler = dict(mode=0o755, size=seed["bytes"], sha256=seed["sha256"])
-    for role in ("B", "C"):
-        work = graph / role
-        edge = dict(expected, producer=producer, producerCompiler=compiler)
-        if (edges[role] != edge or json.loads((work / "generation.json").read_bytes()) != edge
-                or validate_frozen(work / "inputs") != frozen or file_info(work / "compiler") != edge["output"]):
+    previous_identity = None
+    for role in ("B", "C", "D"):
+        work, current = graph / role, graph / "payloads" / role
+        edge = edges[role]
+        current_identity = payload_identity(current)
+        image = file_info(work / "compiler")
+        if (edge != json.loads((work / "generation.json").read_bytes())
+                or validate_frozen(work / "inputs") != frozen
+                or current_identity != identity or edge["producer"] != producer
+                or edge["producerCompiler"] != compiler
+                or edge["build"] != frozen["build"] or edge["source"] != inputs["source"]
+                or edge["command"] != ["build", "compiler/mgnc/mognitio.toml", "-o", "../compiler"]
+                or edge["output"] != image or image["mode"] != 0o700
+                or file_info(current / COMPILER) != dict(image, mode=0o755)
+                or edge["adapter"] != file_info(current / HOST)
+                or edge["payloadManifest"] != file_info(current / "payload.json")
+                or edge["payloadTree"] != payload_tree(current)
+                or edge["isolated"] is not True or edge["isolation"]["network"] is not False
+                or edge["isolation"]["producer"] != "/producer"
+                or len(edge["isolation"]["forbidden"]) != 2 + ("BCD".index(role))
+                or edge["resources"] != json.loads((work / "resources.json").read_bytes())
+                or edge["resources"]["exitCode"] != 0 or edge["resources"]["remainingProcesses"]
+                or edge["resources"]["wallSeconds"] < 0 or edge["resources"]["maxRssKiB"] <= 0
+                or edge["resources"]["elapsedSeconds"] < 0
+                or edge["host"] != edges["B"]["host"]):
             raise ValueError("Unexpected RC generation " + role)
-        producer, compiler = identity["build"], image
+        recorded_producer = edge["producerIdentity"]
+        if role == "B":
+            if (recorded_producer["build"] != lock["build"] or recorded_producer["version"] != lock["version"]
+                    or recorded_producer["inputs"]["commit"] != seed["sourceCommit"]
+                    or recorded_producer["inputs"]["dirty"]):
+                raise ValueError("Unexpected pinned RC.1 producer")
+        elif recorded_producer != previous_identity:
+            raise ValueError("Broken immediate producer link")
+        previous_identity, producer, compiler = current_identity, identity["build"], file_info(current / COMPILER)
+    if (edges["C"]["output"] != edges["D"]["output"]
+            or payload_tree(graph / "payloads/C") != payload_tree(graph / "payloads/D")
+            or payload_tree(payload) != payload_tree(graph / "payloads/C")):
+        raise ValueError("Expected the verified C payload and identical D")
+    transition = {"from": "B", "to": "C", "sameCompiler": edges["B"]["output"] == edges["C"]["output"],
+                  "before": edges["B"]["output"], "after": edges["C"]["output"]}
+    if json.loads((graph / "transition.json").read_bytes()) != transition:
+        raise ValueError("Invalid B to C transition record")
+    return frozen
+
+
+def verify_rc_chains(graph, payload, other_graph, other_payload):
+    """Verify two complete isolated chains and choose only the first C for distribution."""
+    graph, other_graph = graph.resolve(), other_graph.resolve()
+    if graph.is_relative_to(other_graph) or other_graph.is_relative_to(graph):
+        raise ValueError("Use separate independent generation graphs")
+    first = verify_rc(graph, payload, payload_identity(payload))
+    second = verify_rc(other_graph, other_payload, payload_identity(other_payload))
+    if first != second:
+        raise ValueError("Independent chains used different frozen inputs")
+    for role in ("B", "C", "D"):
+        if (file_info(graph / role / "compiler") != file_info(other_graph / role / "compiler")
+                or payload_tree(graph / "payloads" / role) != payload_tree(other_graph / "payloads" / role)):
+            raise ValueError("Independent chain mismatch: " + role)
+    left = json.loads((graph / "generations.json").read_bytes())
+    right = json.loads((other_graph / "generations.json").read_bytes())
+    if left["B"]["host"] != right["B"]["host"]:
+        raise ValueError("Independent chains used different host inputs")
+    print("PASS B1=B2 and C1=D1=C2=D2; selected first C")
+    return first

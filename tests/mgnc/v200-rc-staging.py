@@ -2,6 +2,8 @@
 """Check version ordering, opt-in staging and isolation before a full build."""
 import argparse
 import io
+import json
+import shutil
 import os
 from pathlib import Path
 import runpy
@@ -10,10 +12,13 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.selfhost.prerelease import build, qualified_producer
+from tools.selfhost import prerelease
+from tools.selfhost.payload import COMPILER, HOST, canonical, file_info
 
 version = runpy.run_path(str(ROOT / "packaging/install.py"))["version_tuple"]
 
@@ -94,21 +99,184 @@ class Staging(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "generation options"):
             build(None, None, None, "rc", False)
 
-    def test_pinned_beta(self):
-        _, producer = qualified_producer(beta, "rc")
-        self.assertEqual(producer["version"], "2.0.0-beta")
+    def test_pinned_rc1(self):
+        _, producer = qualified_producer(rc1, "rc")
+        self.assertEqual(producer["version"], "2.0.0-rc.1")
         with self.assertRaisesRegex(ValueError, "bootstrap payload"):
-            qualified_producer(beta, "beta")
+            qualified_producer(rc1, "beta")
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "packages"
             result = subprocess.run([sys.executable, "-IB", ROOT / "scripts/package-toolchain.py",
-                                     beta, "--rc-graph", Path(temp), "--output", output], capture_output=True)
+                                     rc1, "--rc-graph", Path(temp), "--output", output], capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(output.exists())
 
 
+class GenerationGraph(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.seed = self.root / "seed"
+        for name, data in ((COMPILER, b"pinned"), (HOST, b"host"), ("payload.json", b"manifest")):
+            path = self.seed / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o755 if name == COMPILER else 0o644)
+        image = file_info(self.seed / COMPILER)
+        receipt = dict(schema=1, bytes=image["size"], sha256=image["sha256"],
+                       manifestSha256=file_info(self.seed / "payload.json")["sha256"], sourceCommit="a" * 40)
+        self.producer = dict(schema=2, version="2.0.0-rc.1", build="old-build",
+                             inputs=dict(commit="a" * 40, dirty=False))
+        self.inputs = dict(mode="rc", dirty=False, source="source", seed={k:v for k,v in receipt.items() if k != "schema"})
+        self.frozen = dict(build="new-build", version="2.0.0-rc.2", inputs=self.inputs)
+        self.identity = dict(schema=2, version=self.frozen["version"], build=self.frozen["build"], inputs=self.inputs)
+        (self.root / "packaging").mkdir()
+        (self.root / "packaging/rc-seed.json").write_bytes(canonical(dict(
+            receipt=receipt, candidate="2.0.0-rc.2", version="2.0.0-rc.1", build="old-build")))
+        self.first_bytes = b"old-codegen"
+        self.last_bytes = b"new-codegen"
+
+        def freeze(root, destination, receipt, mode):
+            destination.mkdir()
+            (destination / "input").write_bytes(b"fixed")
+
+        def identify(path, **kwargs):
+            return self.producer if path == self.seed else json.loads((path / "identity.json").read_bytes())
+
+        def generate(seed, work, command, isolate, original_producer, forbidden):
+            output = work / "compiler"
+            output.write_bytes(self.first_bytes if work.name == "B" else self.last_bytes)
+            output.chmod(0o700)
+            usage = dict(wallSeconds=0.1, maxRssKiB=1024, exitCode=0, elapsedSeconds=0.2, remainingProcesses=[])
+            (work / "resources.json").write_bytes(canonical(usage))
+            return usage
+
+        def stage(inputs, destination, adapter, frozen, output, input_mode):
+            destination.mkdir(parents=True)
+            for name, data in ((COMPILER, output.read_bytes()), (HOST, adapter.read_bytes()),
+                               ("identity.json", canonical(self.identity)), ("payload.json", b"manifest")):
+                path = destination / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                path.chmod(0o755 if name == COMPILER else 0o644)
+
+        for name, value in (("ROOT", self.root), ("qualified_producer", lambda *args: (receipt, self.producer)),
+                            ("freeze", freeze), ("validate_frozen", lambda path: self.frozen),
+                            ("payload_identity", identify), ("generate", generate)):
+            mocked = patch.object(prerelease, name, value)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        mocked = patch.object(prerelease.runpy, "run_path", return_value={"stage_payload":stage})
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        self.graph = self.root / "graph1"
+        self.payload = self.root / "payload1"
+        build(self.seed, self.graph, self.payload, "rc", True)
+
+    def verify(self):
+        return prerelease.verify_rc(self.graph, self.payload, self.identity)
+
+    def test_b_differs_and_c_is_selected(self):
+        self.verify()
+        self.assertNotEqual((self.graph / "B/compiler").read_bytes(), (self.graph / "C/compiler").read_bytes())
+        self.assertEqual((self.payload / COMPILER).read_bytes(), b"new-codegen")
+        second, payload = self.root / "graph2", self.root / "payload2"
+        build(self.seed, second, payload, "rc", True)
+        prerelease.verify_rc_chains(self.graph, self.payload, second, payload)
+
+    def test_incomplete_graph_rejected(self):
+        path = self.graph / "generations.json"
+        edges = json.loads(path.read_bytes())
+        del edges["D"]
+        path.write_bytes(canonical(edges))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.verify()
+
+    def test_b_hash_cannot_be_replaced_by_c(self):
+        path = self.graph / "generations.json"
+        edges = json.loads(path.read_bytes())
+        edges["C"]["producerCompiler"] = file_info(self.graph / "payloads/C" / COMPILER)
+        path.write_bytes(canonical(edges))
+        (self.graph / "C/generation.json").write_bytes(canonical(edges["C"]))
+        with self.assertRaisesRegex(ValueError, "generation C"):
+            self.verify()
+
+    def test_b_payload_cannot_be_distributed(self):
+        with self.assertRaisesRegex(ValueError, "verified C payload"):
+            prerelease.verify_rc(self.graph, self.graph / "payloads/B", self.identity)
+
+    def test_raw_mode_rejected(self):
+        (self.graph / "D/compiler").chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "generation D"):
+            self.verify()
+
+    def test_distribution_directory_mode_rejected(self):
+        (self.graph / "payloads/C/runtime").chmod(0o700)
+        with self.assertRaisesRegex(ValueError, "generation C"):
+            self.verify()
+
+    def test_two_chain_initial_generation_mismatch_rejected(self):
+        self.first_bytes = b"different-old-codegen"
+        second, payload = self.root / "graph2", self.root / "payload2"
+        build(self.seed, second, payload, "rc", True)
+        with self.assertRaisesRegex(ValueError, "chain mismatch: B"):
+            prerelease.verify_rc_chains(self.graph, self.payload, second, payload)
+
+    def test_same_graph_rejected(self):
+        with self.assertRaisesRegex(ValueError, "separate independent"):
+            prerelease.verify_rc_chains(self.graph, self.payload, self.graph, self.payload)
+
+
+class PackageVerification(unittest.TestCase):
+    def test_both_extracted_formats_match_selected_c(self):
+        package = runpy.run_path(str(ROOT / "scripts/package-toolchain.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            payload = root / "payload"
+            payload.mkdir()
+            ident = dict(schema=2, build="fixture-build", version="2.0.0-rc.2", inputs=dict(mode="rc"))
+            (payload / "identity.json").write_bytes(canonical(ident))
+            inventory = []
+            for member in ("packaging/install.py", "packaging/install.sh", "scripts/package-toolchain.py"):
+                inventory.append(dict(path=member, sha256=package["sha"](ROOT / member)))
+            (payload / "inventory.json").write_bytes(canonical(inventory))
+            compiler = payload / COMPILER
+            compiler.parent.mkdir()
+            compiler.write_bytes(b"selected-C")
+            compiler.chmod(0o755)
+            args = argparse.Namespace(payload=payload, output=root / "packages", rc_graph=root / "g1",
+                                      rc_compare_graph=root / "g2", rc_compare_payload=root / "p2")
+            from tools.selfhost import payload as payload_module
+            with patch.object(payload_module, "payload_identity", return_value=ident) as identify, \
+                    patch.object(prerelease, "verify_rc_chains") as compare:
+                package["run"](args)
+                compare.assert_called_once_with(args.rc_graph, payload, args.rc_compare_graph, args.rc_compare_payload)
+                self.assertEqual(identify.call_count, 3)
+            manifest = json.loads((args.output / "manifest.json").read_bytes())
+            self.assertEqual(len(manifest["artifacts"]), 2)
+            self.assertEqual(manifest["identity"], ident)
+
+
+class IsolatedGeneration(unittest.TestCase):
+    def test_isolation_and_resource_record(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            producer, work = root / "producer", root / "generation"
+            (producer / "bin").mkdir(parents=True)
+            (work / "inputs").mkdir(parents=True)
+            script = producer / "bin/mgn"
+            script.write_text("#!/bin/sh\nexec /usr/bin/python3 -I -S -c 'from pathlib import Path; p=Path(\"../compiler\");p.write_bytes(b\"image\");p.chmod(0o700)'\n")
+            script.chmod(0o755)
+            usage = prerelease.generate(producer, work, [], True, producer)
+            self.assertEqual((work / "compiler").read_bytes(), b"image")
+            self.assertEqual(usage["exitCode"], 0)
+            self.assertGreater(usage["maxRssKiB"], 0)
+            self.assertEqual(usage["remainingProcesses"], [])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--beta-payload", required=True, type=Path)
-    beta = parser.parse_args().beta_payload.resolve()
+    parser.add_argument("--rc1-payload", required=True, type=Path)
+    rc1 = parser.parse_args().rc1_payload.resolve()
     unittest.main(argv=[sys.argv[0]])

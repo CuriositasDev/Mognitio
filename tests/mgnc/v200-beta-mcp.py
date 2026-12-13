@@ -120,7 +120,7 @@ def tree_hash(root):
 def suite(payload, rc=False):
     cli = payload / "bin/mgn"
     version = subprocess.run([cli, "--version"], capture_output=True, check=True).stdout.decode().strip().split(" ", 1)[1]
-    assert version == ("2.0.0-rc.1" if rc else "2.0.0-beta"), version
+    assert version == ("2.0.0-rc.2" if rc else "2.0.0-beta"), version
     with tempfile.TemporaryDirectory(prefix="mgn-beta-mcp-", dir="/tmp") as tmp:
         base = Path(tmp)
         project = base / "project"

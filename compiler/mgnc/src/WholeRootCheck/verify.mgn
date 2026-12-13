@@ -2,7 +2,8 @@ namespace Mgnc\WholeRootCheck;
 use Std\Numeric\{Bits};
 use Mgnc\Data\{Paged,Diagnostic,Span,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
-use Mgnc\TypeData\{Store,Type};
+use Mgnc\TypeData\{Store,Type,Argument,ValueTerm};
+use Mgnc\MathValue\{Integer,fits};
 use Mgnc\WholeIR\{Body,Block,Operation,Slot};
 use Mgnc\WholeFrameData\{Frame,Point};
 use Mgnc\WholeEffects\{allocating};
@@ -12,7 +13,6 @@ use Mgnc\Tables\{atList};
 use Mgnc\Facts\{mask,at as wordAt};
 type Node=product{reads:List<Int>;write:Int;previous:List<Int>;};
 type Graph=product{nodes:Paged<Node>;bases:Paged<Int>;};
-let contains:Function(List<Int>,Int):Bool=function(values:List<Int>,wanted:Int):Bool{loop over(values as value:Int){branch when{value==wanted=>{return true;},else=>unit};};false};
 // Build instruction-position predecessor edges independently of root planning.
 let buildGraph:Function(Body):Result<Graph,Diagnostic>=function(body:Body):Result<Graph,Diagnostic>{
  var bases:Paged<Int>=empty<Int>();var count:Int=0;
@@ -29,24 +29,148 @@ let buildGraph:Function(Body):Result<Graph,Diagnostic>=function(body:Body):Resul
   nodes=push<Node>(nodes,Node{reads:block->terminator->inputs,write:-1,previous:previous});blockId=blockId+1;
  };};Result<Graph,Diagnostic>::Ok(Graph{nodes:nodes,bases:bases})
 };
-// Index reads once. The oracle still enumerates predecessor paths per slot,
-// without using the producer's fixed-point facts or retaining every slot's map.
-type Reads=product{heads:Map;values:Paged<List<Int>>;};
+// Check literal effects against the concrete mathematical value. Do not use
+// the emitter's decision or the projected slot table as an oracle.
+let immediate:Function(Operation):Result<Bool,Diagnostic>=function(op:Operation):Result<Bool,Diagnostic>{
+ branch when{
+  op->code=="integer"&&op->wide->length()==1=>{
+   return Result<Bool,Diagnostic>::Ok(fits(try atList<Integer>(op->wide,0),63,true));
+  },
+  op->code=="value-parameter"&&op->arguments->length()==1=>{
+   branch on try atList<Argument>(op->arguments,0){
+    Argument::Value(term:ValueTerm)=>{return Result<Bool,Diagnostic>::Ok(fits(term->mathematical,63,true));},
+    Argument::Type(id:Int)=>unit
+   };
+  },else=>unit};
+ Result<Bool,Diagnostic>::Ok(false)
+};
+let needsPoint:Function(Store,Body,Operation):Result<Bool,Diagnostic>=function(store:Store,body:Body,op:Operation):Result<Bool,Diagnostic>{
+ branch when{op->code=="integer"||op->code=="value-parameter"=>{
+  branch on op->output{Parent::None=>{return Result<Bool,Diagnostic>::Ok(false);},Parent::Some(id:Int)=>{
+   let slot:Slot=try lookup<Slot>(body->slots,id);let kind:Int=(try lookup<Type>(store->types,slot->valueType))->kind;
+   return Result<Bool,Diagnostic>::Ok(kind==3||(kind==1&&!(try immediate(op))));
+  }};
+ },else=>unit};
+ allocating(store,body,op)
+};
+// Use the unique reaching definition, walking backwards through copies.
+// 0 = unknown or multiple writers, 1 = immediate, 2 + source = copy.
+// A cycle has no literal witness. Memoize both success and failure.
+let trackedSlots:Function(Store,Body):Result<Paged<Bool>,Diagnostic>=function(store:Store,body:Body):Result<Paged<Bool>,Diagnostic>{
+ var origins:Map=create();
+ loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){
+  loop over(block->operations as op:Operation){branch on op->output{Parent::None=>unit,Parent::Some(id:Int)=>{
+   let slot:Slot=try lookup<Slot>(body->slots,id);
+   branch when{(slot->kind==0||slot->kind==1)&&(try lookup<Type>(store->types,slot->valueType))->kind==1=>{
+    var value:Int=0;
+    branch when{op->unavailable->length()==0&&(try get(origins,id))<0=>{
+     branch when{
+      op->code=="copy"&&op->inputs->length()==1=>{value=2+(try atList<Int>(op->inputs,0));},
+      try immediate(op)=>{value=1;},else=>unit};
+    },else=>unit};
+    origins=try put(origins,id,value);
+   },else=>unit};
+  }};};
+ };};
+ var result:Paged<Bool>=empty<Bool>();
+ loop over(body->slots->pages->append(body->slots->tail) as page:List<Slot>){loop over(page as slot:Slot){
+  let kind:Int=(try lookup<Type>(store->types,slot->valueType))->kind;
+  var trace:Bool=kind==3||kind==4||kind==5||kind==10||kind==11||kind==12||kind==20||kind==21||kind==25||kind==26||kind==27||kind==28||kind==29;
+  branch when{kind==1=>{
+   var source:Int=result->count;var origin:Int=try get(origins,source);var chain:List<Int>=List<Int>[];
+   loop while(origin>=2){
+    chain=chain->append(source);origins=try put(origins,source,0);
+    source=origin-2;origin=try get(origins,source);
+   };
+   trace=origin!=1;
+   branch when{!trace=>{loop over(chain as copyId:Int){origins=try put(origins,copyId,1);};},else=>unit};
+  },else=>unit};
+  result=push<Bool>(result,trace);
+ };};Result<Paged<Bool>,Diagnostic>::Ok(result)
+};
 type Checkpoint=product{position:Int;ignored:Int;bitmap:List<Bits<64>>;};
-let readIndex:Function(Graph):Result<Reads,Diagnostic>=function(graph:Graph):Result<Reads,Diagnostic>{var heads:Map=create();var values:Paged<List<Int>>=empty<List<Int>>();var position:Int=0;loop over(graph->nodes->pages->append(graph->nodes->tail) as page:List<Node>){loop over(page as node:Node){loop over(node->reads as slot:Int){let prior:Int=try get(heads,slot);let list:List<Int>=branch when{prior<0=>List<Int>[],else=>try lookup<List<Int>>(values,prior)};heads=try put(heads,slot,values->count);values=push<List<Int>>(values,list->append(position));};position=position+1;};};Result<Reads,Diagnostic>::Ok(Reads{heads:heads,values:values})};
-let livePositions:Function(Graph,Reads,Int):Result<Map,Diagnostic>=function(graph:Graph,index:Reads,slot:Int):Result<Map,Diagnostic>{var reached:Map=create();var queue:Paged<Int>=empty<Int>();let version:Int=try get(index->heads,slot);branch when{version>=0=>{loop over((try lookup<List<Int>>(index->values,version)) as position:Int){queue=push<Int>(queue,position);};},else=>unit};var cursor:Int=0;loop while(cursor<queue->count){let position:Int=try lookup<Int>(queue,cursor);cursor=cursor+1;branch when{(try get(reached,position))>=0=>{continue;},else=>unit};reached=try put(reached,position,1);let node:Node=try lookup<Node>(graph->nodes,position);loop over(node->previous as previous:Int){let prior:Node=try lookup<Node>(graph->nodes,previous);branch when{prior->write!=slot&&(try get(reached,previous))<0=>{queue=push<Int>(queue,previous);},else=>unit};};};Result<Map,Diagnostic>::Ok(reached)};
+type Read=product{position:Int;bits:Bits<64>;previous:Int;};
+type Reads=product{heads:Map;values:Paged<Read>;};
+// Bucket reads by physical word. An empty group still checks every actual
+// checkpoint word, including scalar slots and words reserved for padding.
+let readIndex:Function(Graph,Paged<Bool>,Span):Result<Reads,Diagnostic>=function(graph:Graph,tracked:Paged<Bool>,span:Span):Result<Reads,Diagnostic>{
+ var heads:Map=create();var values:Paged<Read>=empty<Read>();var position:Int=0;
+ loop over(graph->nodes->pages->append(graph->nodes->tail) as page:List<Node>){loop over(page as node:Node){
+  loop over(node->reads as slot:Int){
+   branch when{try lookup<Bool>(tracked,slot)=>{
+    let word:Int=slot/64;let previous:Int=try get(heads,word);
+    heads=try put(heads,word,values->count);
+    values=push<Read>(values,Read{position:position,bits:try mask(slot,span),previous:previous});
+   },else=>unit};
+  };position=position+1;
+ };};Result<Reads,Diagnostic>::Ok(Reads{heads:heads,values:values})
+};
+type Visit=product{live:Bits<64>;pending:Bits<64>;ticket:Int;};
+type Work=product{heads:Map;values:Paged<Visit>;queue:Paged<Int>;};
+let reach:Function(Work,Int,Bits<64>,Int):Result<Work,Diagnostic>=function(work:Work,id:Int,bits:Bits<64>,cursor:Int):Result<Work,Diagnostic>{
+ let version:Int=try get(work->heads,id);var queue:Paged<Int>=work->queue;
+ var live:Bits<64>=bits;var pending:Bits<64>=bits;var ticket:Int=queue->count;
+ branch when{version>=0=>{
+  let prior:Visit=try lookup<Visit>(work->values,version);
+  live=prior->live->or(bits);
+  branch when{live==prior->live=>{return Result<Work,Diagnostic>::Ok(work);},else=>unit};
+  pending=bits->and(prior->live->not());
+  // One outstanding ticket per position, even at joins and loop headers.
+  branch when{prior->ticket>=cursor=>{ticket=prior->ticket;pending=pending->or(prior->pending);},else=>unit};
+ },else=>unit};
+ branch when{ticket==queue->count=>{queue=push<Int>(queue,id);},else=>unit};
+ let next:Visit=Visit{live:live,pending:pending,ticket:ticket};
+ Result<Work,Diagnostic>::Ok(Work{heads:try put(work->heads,id,work->values->count),values:push<Visit>(work->values,next),queue:queue})
+};
+// Propagate new bits over the original instruction graph. The predecessor
+// write kills only incoming bits. Its own reads are separate initial seeds.
+let liveWord:Function(Graph,Reads,Int,Span):Result<Work,Diagnostic>=function(graph:Graph,reads:Reads,word:Int,span:Span):Result<Work,Diagnostic>{
+ var work:Work=Work{heads:create(),values:empty<Visit>(),queue:empty<Int>()};
+ var link:Int=try get(reads->heads,word);
+ loop while(link>=0){
+  let seed:Read=try lookup<Read>(reads->values,link);
+  work=try reach(work,seed->position,seed->bits,0);link=seed->previous;
+ };
+ var cursor:Int=0;
+ loop while(cursor<work->queue->count){
+  let id:Int=try lookup<Int>(work->queue,cursor);cursor=cursor+1;
+  let delta:Bits<64>=(try lookup<Visit>(work->values,try get(work->heads,id)))->pending;
+  let node:Node=try lookup<Node>(graph->nodes,id);
+  loop over(node->previous as previous:Int){
+   let output:Int=(try lookup<Node>(graph->nodes,previous))->write;
+   let bits:Bits<64>=branch when{output>=0&&output/64==word=>delta->and((try mask(output,span))->not()),else=>delta};
+   branch when{bits!=Bits<64>{0}=>{work=try reach(work,previous,bits,cursor);},else=>unit};
+  };
+ };Result<Work,Diagnostic>::Ok(work)
+};
 let bitmap:Function(Body,List<Bits<64>>,Span):Result<Unit,Diagnostic>=function(body:Body,actual:List<Bits<64>>,span:Span):Result<Unit,Diagnostic>{try require(actual->length()==(body->slots->count+63)/64,span,"root bitmap shape");var slot:Int=body->slots->count;loop while(slot<actual->length()*64){try require((try wordAt(actual,slot/64,span))->and(try mask(slot,span))==Bits<64>{0},span,"root bitmap padding");slot=slot+1;};Result<Unit,Diagnostic>::Ok(unit)};
 let bitmapShape:Function(Body,List<Bits<64>>,Span):Result<Unit,Diagnostic>=function(body:Body,actual:List<Bits<64>>,span:Span):Result<Unit,Diagnostic>{try require(actual->length()==(body->slots->count+63)/64,span,"root bitmap shape");Result<Unit,Diagnostic>::Ok(unit)};
 public let verify:Function(Store,Body,Frame):Result<Unit,Diagnostic>=function(store:Store,body:Body,frame:Frame):Result<Unit,Diagnostic>{
  let span:Span=(try lookup<Block>(body->blocks,body->entry))->terminator->origin->span;try require(frame->slots>=0&&frame->slots<=268435440&&frame->outgoing>=8&&frame->outgoing<=268435440-frame->slots,span,"frame size bounds");try require(frame->slots==body->slots->count&&frame->extent%16==0&&frame->extent>=64+frame->slots*8+frame->outgoing*8&&frame->extent<2147483648,span,"frame layout or alignment");
- let graph:Graph=try buildGraph(body);let reads:Reads=try readIndex(graph);try bitmapShape(body,frame->entry,span);var checkpoints:Paged<Checkpoint>=push<Checkpoint>(empty<Checkpoint>(),Checkpoint{position:try lookup<Int>(graph->bases,body->entry),ignored:-1,bitmap:frame->entry});var seen:Map=create();
- loop over(frame->points->pages->append(frame->points->tail) as page:List<Point>){loop over(page as point:Point){let block:Block=try lookup<Block>(body->blocks,point->block);try require(point->operation>=0&&point->operation<block->operations->length(),span,"root point operation bounds");let position:Int=(try lookup<Int>(graph->bases,point->block))+point->operation;try require((try get(seen,position))<0,span,"duplicate root point");seen=try put(seen,position,1);let op:Operation=try atList<Operation>(block->operations,point->operation);try require(try allocating(store,body,op),span,"root point on nonallocating operation");try bitmapShape(body,point->roots,span);checkpoints=push<Checkpoint>(checkpoints,Checkpoint{position:position,ignored:-1,bitmap:point->roots});
+ let graph:Graph=try buildGraph(body);let reads:Reads=try readIndex(graph,try trackedSlots(store,body),span);try bitmapShape(body,frame->entry,span);var checkpoints:Paged<Checkpoint>=push<Checkpoint>(empty<Checkpoint>(),Checkpoint{position:try lookup<Int>(graph->bases,body->entry),ignored:-1,bitmap:frame->entry});var seen:Map=create();
+ loop over(frame->points->pages->append(frame->points->tail) as page:List<Point>){loop over(page as point:Point){let block:Block=try lookup<Block>(body->blocks,point->block);try require(point->operation>=0&&point->operation<block->operations->length(),span,"root point operation bounds");let position:Int=(try lookup<Int>(graph->bases,point->block))+point->operation;try require((try get(seen,position))<0,span,"duplicate root point");seen=try put(seen,position,1);let op:Operation=try atList<Operation>(block->operations,point->operation);try require(try needsPoint(store,body,op),span,"root point on nonallocating operation");try bitmapShape(body,point->roots,span);checkpoints=push<Checkpoint>(checkpoints,Checkpoint{position:position,ignored:-1,bitmap:point->roots});
   branch when{op->code=="call"||op->code=="field-call"||op->code=="dispatch"=>{try bitmapShape(body,point->handoff,span);checkpoints=push<Checkpoint>(checkpoints,Checkpoint{position:position+1,ignored:branch on op->output{Parent::None=>-1,Parent::Some(slot:Int)=>slot},bitmap:point->handoff});},else=>{try require(point->handoff->length()==0,span,"unexpected call handoff bitmap");}};
  };};
- var expectedPoints:Int=0;var maximum:Int=8;loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){loop over(block->operations as op:Operation){branch when{try allocating(store,body,op)=>{expectedPoints=expectedPoints+1;},else=>unit};branch when{op->inputs->length()+4>maximum=>{maximum=op->inputs->length()+4;},else=>unit};};};};try require(expectedPoints==frame->points->count,span,"missing allocation root point");try require(frame->outgoing==maximum&&frame->extent==((64+body->slots->count*8+maximum*8+15)/16)*16,span,"outgoing argument capacity");
- var mismatch:Int= -1;var missing:Bool=false;var slotId:Int=0;loop over(body->slots->pages->append(body->slots->tail) as page:List<Slot>){loop over(page as slot:Slot){let kind:Int=(try lookup<Type>(store->types,slot->valueType))->kind;let reference:Bool=kind==1||kind==3||kind==4||kind==5||kind==10||kind==11||kind==12||kind==20||kind==21||kind==25||kind==26||kind==27||kind==28||kind==29;let reached:Map=branch when{reference=>try livePositions(graph,reads,slotId),else=>create()};let bit:Bits<64>=try mask(slotId,span);
-  var ordinal:Int=0;loop over(checkpoints->pages->append(checkpoints->tail) as checks:List<Checkpoint>){var checkCursor:Int=0;loop while(checkCursor<checks->length()){let check:Checkpoint=try atList<Checkpoint>(checks,checkCursor);checkCursor=checkCursor+1;let expected:Bool=slotId!=check->ignored&&reference&&(try get(reached,check->position))>=0;let selected:Bool=(try wordAt(check->bitmap,slotId/64,span))->and(bit)!=Bits<64>{0};branch when{expected!=selected&&(mismatch<0||ordinal<mismatch)=>{mismatch=ordinal;missing=expected;},else=>unit};ordinal=ordinal+1;};};slotId=slotId+1;
- };};
- // Preserve checkpoint/slot diagnostic priority while holding one slot map.
+ var expectedPoints:Int=0;var maximum:Int=8;loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){loop over(block->operations as op:Operation){branch when{try needsPoint(store,body,op)=>{expectedPoints=expectedPoints+1;},else=>unit};branch when{op->inputs->length()+4>maximum=>{maximum=op->inputs->length()+4;},else=>unit};};};};try require(expectedPoints==frame->points->count,span,"missing allocation root point");try require(frame->outgoing==maximum&&frame->extent==((64+body->slots->count*8+maximum*8+15)/16)*16,span,"outgoing argument capacity");
+ var mismatch:Int= -1;var missing:Bool=false;var word:Int=0;
+ loop while(word<frame->entry->length()){
+  let work:Work=try liveWord(graph,reads,word,span);var ordinal:Int=0;
+  loop over(checkpoints->pages->append(checkpoints->tail) as checks:List<Checkpoint>){loop over(checks as check:Checkpoint){
+   let version:Int=try get(work->heads,check->position);
+   var expected:Bits<64>=branch when{version<0=>Bits<64>{0},else=>(try lookup<Visit>(work->values,version))->live};
+   branch when{check->ignored>=0&&check->ignored/64==word=>{expected=expected->and((try mask(check->ignored,span))->not());},else=>unit};
+   let actual:Bits<64>=try wordAt(check->bitmap,word,span);
+   branch when{actual!=expected&&(mismatch<0||ordinal<mismatch)=>{
+    // Find the first differing real slot. Padding has its own diagnostic.
+    var id:Int=word*64;
+    loop while(id<body->slots->count&&id<(word+1)*64){
+     let bit:Bits<64>=try mask(id,span);
+     branch when{expected->and(bit)!=actual->and(bit)=>{mismatch=ordinal;missing=expected->and(bit)!=Bits<64>{0};break;},else=>unit};
+     id=id+1;
+    };
+   },else=>unit};ordinal=ordinal+1;
+  };};word=word+1;
+ };
+ // Preserve checkpoint, then slot, then padding diagnostic priority.
  var ordinal:Int=0;loop over(checkpoints->pages->append(checkpoints->tail) as checks:List<Checkpoint>){loop over(checks as check:Checkpoint){try require(ordinal!=mismatch,span,branch when{missing=>"missing live managed root",else=>"dead or scalar root retained"});try bitmap(body,check->bitmap,span);ordinal=ordinal+1;};};Result<Unit,Diagnostic>::Ok(unit)
 };

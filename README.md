@@ -18,7 +18,7 @@ refines failed-commit classification rather than enabling execution. See the
 [portability policy and evidence](verification/v1.2.0-publication-review.md).
 The static analyzer, stdio language server, build identities and Linux packaging
 remain part of the toolchain.
-The [2.0.0-rc.1 staging guide](packaging/README.md#stage-200-rc1-locally)
+The [2.0.0-rc.2 staging guide](packaging/README.md#stage-200-rc2-locally)
 covers isolated self-builds and local package checks. The candidate includes
 the beta editor profile and six read-only tools via `mgn mcp <manifest>`.
 Stable editor extensions reject prerelease servers. See the

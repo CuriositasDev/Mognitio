@@ -81,8 +81,11 @@ def run(args):
     if args.rc_graph is not None:
         if schema != 2 or not re.fullmatch(r"2[.]0[.]0-rc[.][1-9][0-9]*", version):
             raise ValueError("RC staging requires a native 2.0 release candidate")
-        from tools.selfhost.prerelease import verify_rc
-        verify_rc(args.rc_graph.resolve(), payload, identity)
+        from tools.selfhost.prerelease import verify_rc_chains
+        if args.rc_compare_graph is None or args.rc_compare_payload is None:
+            raise ValueError("RC staging requires two independent verified chains")
+        verify_rc_chains(args.rc_graph.resolve(), payload,
+                         args.rc_compare_graph.resolve(), args.rc_compare_payload.resolve())
         deb_version = version.replace("-rc.", "~rc.")
     else:
         if identity["inputs"]["mode"] != "release" or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
@@ -120,6 +123,19 @@ def run(args):
         normalize_permissions(deb)
         deb_file = args.output / ("mognitio_" + deb_version + "-1_amd64.deb")
         write_deb(deb, deb_file)
+        if args.rc_graph is not None:
+            from tools.selfhost.prerelease import payload_tree
+            expected = payload_tree(payload)
+            unpacked_bundle = staging / "unpacked-bundle"
+            unpacked_bundle.mkdir()
+            with tarfile.open(bundle_file, "r:gz") as archive:
+                archive.extractall(unpacked_bundle, filter="data")
+            unpacked_deb = staging / "unpacked-deb"
+            subprocess.run(["dpkg-deb", "--extract", deb_file, unpacked_deb], check=True)
+            for extracted in (unpacked_bundle / "mognitio/payload",
+                              unpacked_deb / "usr/lib/mognitio" / identity["build"]):
+                if payload_tree(extracted) != expected or payload_identity(extracted) != identity:
+                    raise ValueError("Packaged RC content differs from selected C")
         manifest = {"schema": 1, "identity": identity,
                     "artifacts": [{"filename": p.name, "size": p.stat().st_size, "sha256": sha(p)}
                                   for p in (bundle_file, deb_file)]}
@@ -131,4 +147,6 @@ if __name__ == "__main__":
     parser.add_argument("payload", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rc-graph", type=Path, help="Stage only the matching isolated RC build")
+    parser.add_argument("--rc-compare-graph", type=Path, help="Second independent RC generation graph")
+    parser.add_argument("--rc-compare-payload", type=Path, help="Second independent verified C payload")
     run(parser.parse_args())

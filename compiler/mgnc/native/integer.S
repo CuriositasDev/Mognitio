@@ -13,10 +13,27 @@
 .global mgn_add,mgn_sub,mgn_mul,mgn_div,mgn_rem,mgn_cmp,mgn_neg,mgn_signed,mgn_unsigned,mgn_word,mgn_construct
 mgn_add:
  mov r8d,0
- jmp fast_binary
+ test al,1
+ jz common
+ test cl,1
+ jz common
+ lea r9,[rcx-1]
+ add r9,rax
+ jo common
+ mov rax,r9
+ ret
 mgn_sub:
  mov r8d,1
- jmp fast_binary
+ test al,1
+ jz common
+ test cl,1
+ jz common
+ lea r9,[rcx-1]
+ mov r10,rax
+ sub r10,r9
+ jo common
+ mov rax,r10
+ ret
 mgn_mul:
  mov r8d,2
  jmp fast_binary
@@ -28,7 +45,17 @@ mgn_rem:
  jmp fast_binary
 mgn_cmp:
  mov r8d,5
- jmp fast_binary
+ test al,1
+ jz common
+ test cl,1
+ jz common
+ cmp rax,rcx
+ mov eax,0
+ mov edx,1
+ mov rcx,-1
+ cmovg rax,rdx
+ cmovl rax,rcx
+ ret
 mgn_neg:
  test al,1
  jz neg_slow
@@ -51,14 +78,8 @@ fast_binary:
  mov r10,rcx
  sar r9,1
  sar r10,1
- cmp r8d,0
- je fast_add
- cmp r8d,1
- je fast_sub
  cmp r8d,2
  je fast_mul
- cmp r8d,5
- je fast_cmp
  test r10,r10
  jz mgn_zero_failure
  mov r11,rax
@@ -73,12 +94,6 @@ fast_binary:
 fast_rem:
  mov r9,rdx
  jmp fast_tag
-fast_add:
- add r9,r10
- jmp fast_range
-fast_sub:
- sub r9,r10
- jmp fast_range
 fast_mul:
  imul r9,r10
  jo common
@@ -95,14 +110,6 @@ fast_range_slow:
  cmp r8d,5
  ja neg_slow
  jmp common
-fast_cmp:
- cmp r9,r10
- mov eax,0
- mov edx,1
- mov rcx,-1
- cmovg rax,rdx
- cmovl rax,rcx
- ret
 # Unpack into a borrowed limb view or the caller's three-word scratch.
 # RAX tagged input, RSI scratch -> RSI limbs, RCX count, RDX sign.
 unpack:

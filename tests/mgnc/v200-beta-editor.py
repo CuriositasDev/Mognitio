@@ -162,7 +162,7 @@ def main():
     protocol.PAYLOAD = payload
     version = json.loads((payload / "identity.json").read_bytes())["version"]
     if args.rc:
-        assert version == "2.0.0-rc.1"
+        assert version == "2.0.0-rc.2"
     else:
         assert version == "2.0.0-beta" or version.startswith("2.0.0-dev.")
     for tool, title in (("mgn", "Mognitio"), ("mognitio-lsp", "mognitio-lsp")):

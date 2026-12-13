@@ -46,6 +46,18 @@ def write_bundle(bundle, target):
                 archive.add(bundle, arcname="mognitio", filter=metadata)
 
 
+def verified_member(member, destination):
+    """Check the original mode before tarfile can discard or mask it."""
+    safe = tarfile.data_filter(member, destination)
+    if member.isdir() and member.mode == 0o755:
+        # The data filter clears directory modes. Restore the validated
+        # mode so the verification tree is independent of the caller's umask.
+        return safe.replace(mode=member.mode)
+    if member.isreg() and member.mode in (0o644, 0o755):
+        return safe
+    raise ValueError("Unexpected distribution member or permissions: " + member.name)
+
+
 def write_deb(staging, target):
     # Use the same cutoff for control files, data members and the outer ar header.
     subprocess.run(["dpkg-deb", "--root-owner-group", "--threads-max=1", "-Zxz", "-z6",
@@ -129,7 +141,7 @@ def run(args):
             unpacked_bundle = staging / "unpacked-bundle"
             unpacked_bundle.mkdir()
             with tarfile.open(bundle_file, "r:gz") as archive:
-                archive.extractall(unpacked_bundle, filter="data")
+                archive.extractall(unpacked_bundle, filter=verified_member)
             unpacked_deb = staging / "unpacked-deb"
             subprocess.run(["dpkg-deb", "--extract", deb_file, unpacked_deb], check=True)
             for extracted in (unpacked_bundle / "mognitio/payload",

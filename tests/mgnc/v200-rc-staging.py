@@ -275,6 +275,16 @@ class GenerationGraph(unittest.TestCase):
 
 
 class PackageVerification(unittest.TestCase):
+    def test_unexpected_archive_modes_are_not_normalized_away(self):
+        package = runpy.run_path(str(ROOT / "scripts/package-toolchain.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            for kind, mode in ((tarfile.DIRTYPE, 0o775), (tarfile.REGTYPE, 0o664),
+                               (tarfile.REGTYPE, 0o4755)):
+                member = tarfile.TarInfo("mognitio/payload/member")
+                member.type, member.mode = kind, mode
+                with self.assertRaisesRegex(ValueError, "permissions"):
+                    package["verified_member"](member, temp)
+
     def test_both_extracted_formats_match_selected_c(self):
         package = runpy.run_path(str(ROOT / "scripts/package-toolchain.py"))
         with tempfile.TemporaryDirectory() as temp:
@@ -291,14 +301,23 @@ class PackageVerification(unittest.TestCase):
             compiler.parent.mkdir()
             compiler.write_bytes(b"selected-C")
             compiler.chmod(0o755)
+            package["normalize_permissions"](payload)
             args = argparse.Namespace(payload=payload, output=root / "packages", rc_graph=root / "g1",
                                       rc_compare_graph=root / "g2", rc_compare_payload=root / "p2")
             from tools.selfhost import payload as payload_module
             with patch.object(payload_module, "payload_identity", return_value=ident) as identify, \
                     patch.object(prerelease, "verify_rc_chains") as compare:
-                package["run"](args)
-                compare.assert_called_once_with(args.rc_graph, payload, args.rc_compare_graph, args.rc_compare_payload)
-                self.assertEqual(identify.call_count, 3)
+                for mask in (0o002, 0o022, 0o077):
+                    with self.subTest(umask=mask):
+                        identify.reset_mock()
+                        compare.reset_mock()
+                        previous = os.umask(mask)
+                        try:
+                            package["run"](args)
+                        finally:
+                            os.umask(previous)
+                        compare.assert_called_once_with(args.rc_graph, payload, args.rc_compare_graph, args.rc_compare_payload)
+                        self.assertEqual(identify.call_count, 3)
             manifest = json.loads((args.output / "manifest.json").read_bytes())
             self.assertEqual(len(manifest["artifacts"]), 2)
             self.assertEqual(manifest["identity"], ident)

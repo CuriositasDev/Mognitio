@@ -3,7 +3,6 @@ import filecmp
 import json
 import os
 import platform
-import signal
 import stat
 import time
 from pathlib import Path
@@ -44,6 +43,72 @@ os.execv(args[0], args)
 """
 
 
+def process_tree(pid):
+    """Sample concurrent RSS on the host, including nested PID namespaces."""
+    pending, seen = [pid], {}
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        path = Path("/proc") / str(current)
+        try:
+            fields = (path / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            seen[current] = (fields[19], int(fields[21]))
+            for task in (path / "task").iterdir():
+                try:
+                    pending.extend(map(int, (task / "children").read_bytes().split()))
+                except (FileNotFoundError, ProcessLookupError):
+                    pass
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return seen
+
+
+def measure(invocation, work):
+    # A timer outside bwrap can report only the launcher's few MiB. Run the
+    # kernel observer inside the sandbox and sample the full tree outside.
+    resources = work / "resources.json"
+    page_kib = os.sysconf("SC_PAGE_SIZE") // 1024
+    peak = samples = 0
+    observed = set()
+    started = time.monotonic()
+    child = subprocess.Popen(invocation, start_new_session=True)
+    try:
+        while True:
+            tree = process_tree(child.pid)
+            observed.update((pid, stamp) for pid, (stamp, _) in tree.items())
+            peak = max(peak, sum(pages for _, pages in tree.values()) * page_kib)
+            samples += 1
+            try:
+                status = child.wait(timeout=0.1)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+    elapsed = time.monotonic() - started
+    remaining = []
+    for pid, stamp in observed:
+        try:
+            fields = (Path("/proc") / str(pid) / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            if fields[19] == stamp:
+                remaining.append(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    usage = json.loads(resources.read_text()) if status == 0 else {}
+    usage.update(exitCode=status, elapsedSeconds=elapsed, remainingProcesses=sorted(remaining),
+                 sampledTreeRssKiB=peak, samples=samples,
+                 maxRssKiB=max(peak, usage.get("kernelMaxRssKiB", 0)))
+    resources.write_bytes(canonical(usage) + b"\n")
+    if remaining:
+        raise ValueError("Generation left residual processes")
+    if status:
+        raise subprocess.CalledProcessError(status, invocation)
+    return usage
+
+
 def generate(seed, work, command, isolate, original_producer, forbidden=()):
     if not isolate:
         subprocess.run([seed / "bin/mgn", *command], cwd=work / "inputs", check=True,
@@ -74,30 +139,9 @@ def generate(seed, work, command, isolate, original_producer, forbidden=()):
                     "--ro-bind", work / "inputs", "/work/inputs", "--chdir", "/work/inputs",
                     "--", "/usr/bin/python3", "-I", "-S", "-c", VERIFY_ISOLATION,
                     *map(str, [original_producer / COMPILER, ROOT / "compiler/mgnc/mognitio.toml", *forbidden]),
-                    "--", "/producer/bin/mgn", *command]
-    resources = work / "resources.json"
-    started = time.monotonic()
-    child = subprocess.Popen(["/usr/bin/time", "-f", '{"wallSeconds":%e,"maxRssKiB":%M,"exitCode":%x}',
-                              "-o", str(resources), *invocation], start_new_session=True)
-    status = child.wait()
-    remaining = []
-    for entry in Path("/proc").iterdir():
-        if entry.name.isdecimal():
-            try:
-                fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-                if int(fields[2]) == child.pid:
-                    remaining.append(int(entry.name))
-            except (FileNotFoundError, ProcessLookupError):
-                pass
-    usage = json.loads(resources.read_text()) if status == 0 else {}
-    usage.update(exitCode=status, elapsedSeconds=time.monotonic() - started, remainingProcesses=remaining)
-    resources.write_bytes(canonical(usage) + b"\n")
-    if remaining:
-        os.killpg(child.pid, signal.SIGKILL)
-        raise ValueError("Generation left residual processes")
-    if status:
-        raise subprocess.CalledProcessError(status, invocation)
-    return usage
+                    "--", "/usr/bin/time", "-f", '{"wallSeconds":%e,"kernelMaxRssKiB":%M}',
+                    "-o", "/work/resources.json", "/producer/bin/mgn", *command]
+    return measure(invocation, work)
 
 
 def build(seed, graph, destination, mode, isolate):
@@ -215,6 +259,11 @@ def verify_rc(graph, payload, identity):
     producer = lock["build"]
     compiler = dict(mode=0o755, size=seed["bytes"], sha256=seed["sha256"])
     previous_identity = None
+    paths = edges["B"]["isolation"]["forbidden"]
+    if (len(paths) != 2 or not Path(paths[0]).is_absolute() or not Path(paths[1]).is_absolute()
+            or not paths[0].endswith("/" + COMPILER)
+            or not paths[1].endswith("/compiler/mgnc/mognitio.toml")):
+        raise ValueError("Invalid RC bootstrap paths")
     for role in ("B", "C", "D"):
         work, current = graph / role, graph / "payloads" / role
         edge = edges[role]
@@ -233,10 +282,13 @@ def verify_rc(graph, payload, identity):
                 or edge["payloadTree"] != payload_tree(current)
                 or edge["isolated"] is not True or edge["isolation"]["network"] is not False
                 or edge["isolation"]["producer"] != "/producer"
-                or len(edge["isolation"]["forbidden"]) != 2 + ("BCD".index(role))
+                or edge["isolation"]["forbidden"] != paths
                 or edge["resources"] != json.loads((work / "resources.json").read_bytes())
                 or edge["resources"]["exitCode"] != 0 or edge["resources"]["remainingProcesses"]
-                or edge["resources"]["wallSeconds"] < 0 or edge["resources"]["maxRssKiB"] <= 0
+                or edge["resources"]["wallSeconds"] < 0 or edge["resources"]["samples"] < 1
+                or edge["resources"]["kernelMaxRssKiB"] <= 0 or edge["resources"]["sampledTreeRssKiB"] <= 0
+                or edge["resources"]["maxRssKiB"] != max(edge["resources"]["kernelMaxRssKiB"],
+                                                         edge["resources"]["sampledTreeRssKiB"])
                 or edge["resources"]["elapsedSeconds"] < 0
                 or edge["host"] != edges["B"]["host"]):
             raise ValueError("Unexpected RC generation " + role)
@@ -248,6 +300,10 @@ def verify_rc(graph, payload, identity):
                 raise ValueError("Unexpected pinned RC.1 producer")
         elif recorded_producer != previous_identity:
             raise ValueError("Broken immediate producer link")
+        if role == "B":
+            paths = [*paths, paths[0]]
+        elif role == "C":
+            paths = [*paths, str(graph / "payloads/B" / COMPILER)]
         previous_identity, producer, compiler = current_identity, identity["build"], file_info(current / COMPILER)
     if (edges["C"]["output"] != edges["D"]["output"]
             or payload_tree(graph / "payloads/C") != payload_tree(graph / "payloads/D")

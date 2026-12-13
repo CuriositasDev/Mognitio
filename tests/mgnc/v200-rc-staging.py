@@ -173,7 +173,8 @@ class GenerationGraph(unittest.TestCase):
             output = work / "compiler"
             output.write_bytes(self.first_bytes if work.name == "B" else self.last_bytes)
             output.chmod(0o700)
-            usage = dict(wallSeconds=0.1, maxRssKiB=1024, exitCode=0, elapsedSeconds=0.2, remainingProcesses=[])
+            usage = dict(wallSeconds=0.1, maxRssKiB=1024, sampledTreeRssKiB=1024, samples=2,
+                         kernelMaxRssKiB=900, exitCode=0, elapsedSeconds=0.2, remainingProcesses=[])
             (work / "resources.json").write_bytes(canonical(usage))
             return usage
 
@@ -225,6 +226,26 @@ class GenerationGraph(unittest.TestCase):
         path.write_bytes(canonical(edges))
         (self.graph / "C/generation.json").write_bytes(canonical(edges["C"]))
         with self.assertRaisesRegex(ValueError, "generation C"):
+            self.verify()
+
+    def test_forbidden_path_substitution_rejected(self):
+        path = self.graph / "generations.json"
+        edges = json.loads(path.read_bytes())
+        edges["D"]["isolation"]["forbidden"][-1] = "/wrong/compiler"
+        path.write_bytes(canonical(edges))
+        (self.graph / "D/generation.json").write_bytes(canonical(edges["D"]))
+        with self.assertRaisesRegex(ValueError, "generation D"):
+            self.verify()
+
+    def test_launcher_peak_cannot_replace_full_tree(self):
+        path = self.graph / "generations.json"
+        edges = json.loads(path.read_bytes())
+        edge = edges["D"]
+        edge["resources"]["maxRssKiB"] = 900
+        path.write_bytes(canonical(edges))
+        (self.graph / "D/generation.json").write_bytes(canonical(edge))
+        (self.graph / "D/resources.json").write_bytes(canonical(edge["resources"]))
+        with self.assertRaisesRegex(ValueError, "generation D"):
             self.verify()
 
     def test_b_payload_cannot_be_distributed(self):
@@ -291,12 +312,22 @@ class IsolatedGeneration(unittest.TestCase):
             (producer / "bin").mkdir(parents=True)
             (work / "inputs").mkdir(parents=True)
             script = producer / "bin/mgn"
-            script.write_text("#!/bin/sh\nexec /usr/bin/python3 -I -S -c 'from pathlib import Path; p=Path(\"../compiler\");p.write_bytes(b\"image\");p.chmod(0o700)'\n")
+            script.write_text("""#!/usr/bin/python3 -IS
+from pathlib import Path
+import time
+data = bytearray(32 * 1024 * 1024)
+time.sleep(0.35)
+image = Path("../compiler")
+image.write_bytes(b"image")
+image.chmod(0o700)
+""")
             script.chmod(0o755)
             usage = prerelease.generate(producer, work, [], True, producer)
             self.assertEqual((work / "compiler").read_bytes(), b"image")
             self.assertEqual(usage["exitCode"], 0)
-            self.assertGreater(usage["maxRssKiB"], 0)
+            self.assertGreater(usage["kernelMaxRssKiB"], 32 * 1024)
+            self.assertGreater(usage["sampledTreeRssKiB"], 32 * 1024)
+            self.assertEqual(usage["maxRssKiB"], max(usage["sampledTreeRssKiB"], usage["kernelMaxRssKiB"]))
             self.assertEqual(usage["remainingProcesses"], [])
 
 

@@ -110,7 +110,7 @@ class Staging(unittest.TestCase):
             for member in (COMPILER, "inventory.json", "identity.json", "host-lock.json"):
                 path = root / member
                 info = path.stat()
-                for offset in ([1024 * 1024 + 5, info.st_size - 1] if member == COMPILER else [0]):
+                for offset in ([8 * 1024 * 1024 + 5, info.st_size - 1] if member == COMPILER else [0]):
                     with path.open("r+b") as stream:
                         stream.seek(offset)
                         byte = stream.read(1)

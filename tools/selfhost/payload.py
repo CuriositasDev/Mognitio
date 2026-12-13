@@ -54,9 +54,11 @@ def _file_info(path, *, retain=False):
         with path.open("rb") as stream:
             checksum = hashlib.sha256()
             size = 0
-            while chunk := stream.read(1024 * 1024):
-                checksum.update(chunk)
-                size += len(chunk)
+            buffer = bytearray(min(attributes.st_size, 8 * 1024 * 1024))
+            view = memoryview(buffer)
+            while count := stream.readinto(buffer):
+                checksum.update(view[:count])
+                size += count
             digest = checksum.hexdigest()
     return {"size":size, "sha256":digest, "mode":stat.S_IMODE(mode)}, data
 

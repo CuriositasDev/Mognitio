@@ -8,7 +8,8 @@
          ;; The fragment reader now lives with the integer-pool verifier.
          (end (and start (search (format nil "~%let ") text :start2 start))))
     (is (and start end))
-    (let ((implementation (subseq text start end)))
+    ;; A trailing line comment must not swallow the appended fixture.
+    (let ((implementation (subseq text start (1+ end))))
       (when before
         (let ((position (search before implementation)))
           (is position)

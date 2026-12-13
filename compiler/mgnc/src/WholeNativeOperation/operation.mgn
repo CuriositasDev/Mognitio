@@ -24,7 +24,8 @@ use Mgnc\Machine\{Code,label,jump,fresh};
 use Mgnc\WholeX64\{immediate,symbol,load,store,alu,constant,indirect};
 use Mgnc\Tables\{atList};
 use Mgnc\IntMap\{get};
-public let emit:Function(Code,Native,Int,Int,Int,Operation):Result<Code,Diagnostic>=function(initial:Code,plan:Native,owner:Int,block:Int,operation:Int,op:Operation):Result<Code,Diagnostic>{
+use Mgnc\PruneMemo\{Map};
+public let emit:Function(Code,Native,Int,Int,Int,Operation,Map):Result<Code,Diagnostic>=function(initial:Code,plan:Native,owner:Int,block:Int,operation:Int,op:Operation,proven:Map):Result<Code,Diagnostic>{
  var code:Code=initial;let instance:Instance=try lookup<Instance>(plan->concrete->instances,owner);let body:Body=instance->body;let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);let name:String=op->code;
  branch when{op->unavailable->length()>0=>{return Result<Code,Diagnostic>::Ok(jump(code,List<Int>[233],2));},else=>unit};
  branch when{try allocating(plan->concrete->types,body,op)=>{code=select(code,try roots(procedure,block,operation,op->origin->span));},else=>unit};
@@ -63,7 +64,7 @@ public let emit:Function(Code,Native,Int,Int,Int,Operation):Result<Code,Diagnost
  else=>{
   try require(op->inputs->length()>0,op->origin->span,"native operation operands");let input:Int=try atList<Int>(op->inputs,0);let shape:Type=try lookup<Type>(plan->concrete->types->types,try slotType(body,input));
   branch when{shape->kind==25||shape->kind==24&&name=="method:toBytes"=>{code=try binaryOperation(code,plan,body,op,output);},(shape->kind==1||shape->kind==23||shape->kind==24)&&checkedNumeric(name)=>{code=try numericChecked(code,plan,body,op);},shape->kind==23||shape->kind==24=>{code=try numericScalar(code,plan->concrete->types,body,op);},shape->kind>=3=>{code=try collection(code,plan,body,op,output);},else=>{
-  code=load(code,0,5,offset(input));branch when{op->inputs->length()>1=>{code=load(code,1,5,offset(try atList<Int>(op->inputs,1)));},else=>unit};code=branch when{shape->kind==1=>try ordinaryOperation(code,op),else=>try scalar(code,op)};}};
+  code=load(code,0,5,offset(input));branch when{op->inputs->length()>1=>{code=load(code,1,5,offset(try atList<Int>(op->inputs,1)));},else=>unit};code=branch when{shape->kind==1=>try ordinaryOperation(code,op,proven),else=>try scalar(code,op)};}};
  }};
  branch when{output>=0=>{code=store(code,5,offset(output),0);},else=>unit};Result<Code,Diagnostic>::Ok(code)
 };

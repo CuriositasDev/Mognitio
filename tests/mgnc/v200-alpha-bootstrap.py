@@ -76,7 +76,7 @@ def main():
         return result
 
     seed = args.seed_payload.resolve()
-    channel = 'rc.1' if args.rc_payload else ('beta' if args.beta_payload else 'alpha')
+    channel = 'rc.2' if args.rc_payload else ('beta' if args.beta_payload else 'alpha')
     candidate = args.rc_payload or args.beta_payload or args.alpha_payload
     if candidate:
         candidate = candidate.resolve()

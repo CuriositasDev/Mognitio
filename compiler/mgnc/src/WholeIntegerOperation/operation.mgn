@@ -1,17 +1,43 @@
 namespace Mgnc\WholeIntegerOperation;
 use Mgnc\Data\{Diagnostic};
 use Mgnc\WholeIR\{Operation};
+use Mgnc\Tables\{atList};
+use Mgnc\PruneMemo\{Map,get};
 use Mgnc\WholeChecks\{require};
-use Mgnc\Machine\{Code,jump};
+use Mgnc\Machine\{Code,jump,raw};
 use Mgnc\WholeX64\{constant,condition};
 use Mgnc\WholeInteger\{addLabel,subLabel,mulLabel,divLabel,remLabel,compareLabel,negateLabel};
-// Operands have already been loaded into RAX and RCX by native dispatch.
-public let emit:Function(Code,Operation):Result<Code,Diagnostic>=function(initial:Code,op:Operation):Result<Code,Diagnostic>{
+// The right operand in RCX is a proven small integer. Test the low bit
+// of RAX, retaining both inputs until the last possible overflow branch.
+// The local jumps skip fixed byte sequences, including a five-byte call.
+let arithmetic:Function(Code,Bool):Code=function(initial:Code,add:Bool):Code{
+ // test al,1 / jz slow / lea rdx,[rcx-1]
+ var code:Code=raw(initial,List<Int>[168,1,116,branch when{add=>14,else=>17},72,141,81,255]);
+ code=branch when{
+  // add rdx,rax / jo slow / mov rax,rdx / jmp done
+  add=>raw(code,List<Int>[72,1,194,112,5,72,137,208,235,5]),
+  // mov r8,rax / sub r8,rdx / jo slow / mov rax,r8 / jmp done
+  else=>raw(code,List<Int>[73,137,192,73,41,208,112,5,76,137,192,235,5])
+ };
+ jump(code,List<Int>[232],branch when{add=>addLabel,else=>subLabel})
+};
+// Use the same single-definition proof as root projection. Lowering often
+// puts a literal and its consumer in different blocks.
+public let emit:Function(Code,Operation,Map):Result<Code,Diagnostic>=function(initial:Code,op:Operation,proven:Map):Result<Code,Diagnostic>{
+ let small:Bool=op->inputs->length()==2&&(try get(proven,try atList<Int>(op->inputs,1)))>=0;
  let name:String=op->code;var code:Code=initial;
- branch when{name=="add"||name=="sub"||name=="mul"||name=="div"||name=="rem"||name=="neg"=>{
-  code=jump(code,List<Int>[232],branch when{name=="add"=>addLabel,name=="sub"=>subLabel,name=="mul"=>mulLabel,name=="div"=>divLabel,name=="rem"=>remLabel,else=>negateLabel});
- },else=>{
-  try require(name=="eq"||name=="ne"||name=="lt"||name=="le"||name=="gt"||name=="ge",op->origin->span,"unknown ordinary integer operation");
-  code=jump(code,List<Int>[232],compareLabel);code=constant(code,7,0,0);code=condition(code,branch when{name=="eq"=>4,name=="ne"=>5,name=="lt"=>12,name=="le"=>14,name=="gt"=>15,else=>13},0);
- }};Result<Code,Diagnostic>::Ok(code)
+ branch when{
+  (name=="add"||name=="sub")&&small=>{code=arithmetic(code,name=="add");},
+  name=="add"||name=="sub"||name=="mul"||name=="div"||name=="rem"||name=="neg"=>{
+   code=jump(code,List<Int>[232],branch when{name=="add"=>addLabel,name=="sub"=>subLabel,name=="mul"=>mulLabel,name=="div"=>divLabel,name=="rem"=>remLabel,else=>negateLabel});
+  },else=>{
+   try require(name=="eq"||name=="ne"||name=="lt"||name=="le"||name=="gt"||name=="ge",op->origin->span,"unknown ordinary integer operation");
+   branch when{small=>{
+    // test al,1 / jz slow / cmp rax,rcx / jmp flags
+    code=raw(code,List<Int>[168,1,116,5,72,57,200,235,8]);
+    code=jump(code,List<Int>[232],compareLabel);code=raw(code,List<Int>[72,133,192]);
+   },else=>{code=jump(code,List<Int>[232],compareLabel);code=constant(code,7,0,0);}};
+   code=condition(code,branch when{name=="eq"=>4,name=="ne"=>5,name=="lt"=>12,name=="le"=>14,name=="gt"=>15,else=>13},0);
+  }
+ };Result<Code,Diagnostic>::Ok(code)
 };

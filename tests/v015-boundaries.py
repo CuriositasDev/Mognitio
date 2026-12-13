@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools/lsp"))
-from framing import Framer, FrameError, MAX_HEADER, MAX_BODY
+from framing import Framer, FrameError, ParseError, MAX_HEADER, MAX_BODY
 from snapshot import discover, valid_text, InputError, SOURCE_BYTES
 from projection import diagnostics_steps
 from server import Server
@@ -38,6 +38,51 @@ class BoundaryTests(unittest.TestCase):
         with self.assertRaises(FrameError):
             Framer().feed(b"Content-Length: "+str(MAX_BODY+1).encode()+b"\r\n\r\n")
 
+    def test_complete_and_coalesced_frames(self):
+        def frame(body):
+            return b"Content-Length: "+str(len(body)).encode()+b"\r\n\r\n"+body
+        first = frame('{"letter":"\u00e9"}'.encode())
+        last = frame(b'{"value":7}')
+        for cut in range(len(first)+1):
+            parser = Framer()
+            messages = parser.feed(first[:cut])
+            messages.extend(parser.feed(first[cut:]+frame(b'{"x":0,"x":1}')+last[:6]))
+            messages.extend(parser.feed(last[6:]))
+            parser.eof()
+            self.assertEqual(len(messages), 3)
+            self.assertEqual(messages[0], {"letter":"\u00e9"})
+            self.assertIsInstance(messages[1], ParseError)
+            self.assertEqual(messages[2], {"value":7})
+
+    def test_edit_and_cancel_between_discovery_and_launch(self):
+        server = Server.__new__(Server)
+        server.root = server.worker = server.prepared = None
+        server.state = "running"
+        server.generation = 1
+        server.dirty = True
+        server.retiring = []
+        server.pending = {}
+        server.documents = {}
+        sent = []
+        server.send = sent.append
+        uri = "file:///a.mgn"
+        with patch("server.discover", side_effect=[{"sources":{"a":"old"}}, {"sources":{"a":"new"}}]):
+            server.run_analysis()
+            self.assertEqual(server.prepared["sources"]["a"], "old")
+            server.message({"jsonrpc":"2.0", "id":20, "method":"textDocument/semanticTokens/full",
+                            "params":{"textDocument":{"uri":uri}}})
+            server.message({"jsonrpc":"2.0", "method":"$/cancelRequest", "params":{"id":20}})
+            self.assertEqual(sent[0]["error"]["code"], -32800)
+            self.assertFalse(server.pending)
+            server.document("textDocument/didOpen", {"textDocument":{"uri":uri, "text":"new", "version":2}})
+            self.assertIsNone(server.prepared)
+            server.run_analysis()
+            self.assertEqual(server.prepared["sources"]["a"], "new")
+            server.message({"jsonrpc":"2.0", "method":"shutdown", "id":21})
+            self.assertIsNone(server.prepared)
+            self.assertIsNone(server.worker)
+            self.assertEqual([message["id"] for message in sent], [20, 21])
+
     def test_exact_stall_deadlines_and_progress_reset(self):
         for partial, limit in [(b"C",5),(b"Content-Length: 3\r\n\r\n",10)]:
             f=Framer()
@@ -54,6 +99,12 @@ class BoundaryTests(unittest.TestCase):
     def test_source_bytes_and_overlay_project_replacement(self):
         text="x"*SOURCE_BYTES
         self.assertEqual(valid_text(text),text)
+        unicode_limit = "\u00e9" * (SOURCE_BYTES // 2)
+        self.assertEqual(valid_text(unicode_limit), unicode_limit)
+        with self.assertRaisesRegex(InputError, "exceeds"):
+            valid_text(unicode_limit + "x")
+        with self.assertRaisesRegex(InputError, "surrogate"):
+            valid_text(text + "\ud800")
         with self.assertRaises(InputError):valid_text(text+"x")
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);(root/"src").mkdir();(root/"mognitio.toml").write_text("[project]")

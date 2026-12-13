@@ -61,8 +61,13 @@ class Framer:
                 self.progress = time.monotonic()
             if len(self.buffer) < self.length:
                 break
-            body = bytes(self.buffer[:self.length])
-            del self.buffer[:self.length]
+            # Detach a complete frame instead of making two copies before
+            # UTF-8 decoding. A coalesced read may contain another frame.
+            if len(self.buffer) == self.length:
+                body, self.buffer = self.buffer, bytearray()
+            else:
+                body = self.buffer[:self.length]
+                del self.buffer[:self.length]
             self.length = None
             try:
                 messages.append(json.loads(body.decode("utf-8"), object_pairs_hook=unique_object,

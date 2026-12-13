@@ -1,10 +1,8 @@
 """Installed native command and language-server entries."""
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -27,6 +25,8 @@ def main(tool, argv):
         if tool != "mognitio-lsp" or argv != ["--stdio"]:
             print("usage: mognitio-lsp --stdio | --version", file=sys.stderr)
             return 2
+        import shutil
+        import tempfile
         from tools.selfhost.language_server import NativeServer
         if os.getpgrp() != os.getpid():
             os.setsid()

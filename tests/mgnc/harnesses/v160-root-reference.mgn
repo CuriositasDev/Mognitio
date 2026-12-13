@@ -2,7 +2,8 @@ namespace Mgnc\RootReference;
 use Std\Numeric\{Bits};
 use Mgnc\Data\{Paged,Diagnostic,Span,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
-use Mgnc\TypeData\{Store,Type};
+use Mgnc\TypeData\{Store,Type,Argument,ValueTerm};
+use Mgnc\MathValue\{Integer,compare};
 use Mgnc\WholeIR\{Body,Block,Operation,Slot};
 use Mgnc\WholeFrameData\{Frame,Point};
 use Mgnc\WholeEffects\{allocating};
@@ -12,11 +13,45 @@ use Mgnc\Tables\{atList};
 use Mgnc\Facts\{mask,at as wordAt};
 type Visit=product{block:Int;start:Int;};
 type Event=product{operation:Int;read:Bool;};
-type Uses=product{blocks:Paged<List<Event>>;};
+type Uses=product{trace:Bool;blocks:Paged<List<Event>>;};
 let contains:Function(List<Int>,Int):Bool=function(values:List<Int>,wanted:Int):Bool{loop over(values as value:Int){branch when{value==wanted=>{return true;},else=>unit};};false};
 // Independent representation classification: Int may point to a bigint;
 // Unit/Bool and fixed Int/Bits are raw. Used consistently by both oracle phases.
 let traced:Function(Int):Bool=function(kind:Int):Bool{kind==1||kind==3||kind==4||kind==5||kind==10||kind==11||kind==12||kind==20||kind==21||kind==25||kind==26||kind==27||kind==28||kind==29};
+// Test-only scalar oracle. Walk each candidate back to its definition
+// by rescanning the IR. No origin index, projection or native fit predicate.
+let constant:Function(Integer):Bool=function(value:Integer):Bool{
+ let limit:String=branch when{value->negative=>"4611686018427387904",else=>"4611686018427387903"};
+ compare(value->digits,limit)<=0
+};
+let smallOnly:Function(Store,Body,Int):Result<Bool,Diagnostic>=function(store:Store,body:Body,id:Int):Result<Bool,Diagnostic>{
+ var current:Int=id;var visited:List<Int>=List<Int>[];
+ loop while(!contains(visited,current)){
+  let slot:Slot=try lookup<Slot>(body->slots,current);
+  branch when{slot->kind>1||(try lookup<Type>(store->types,slot->valueType))->kind!=1=>{break;},else=>unit};
+  visited=visited->append(current);
+  var writes:List<Operation>=List<Operation>[];
+  loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){
+   loop over(block->operations as op:Operation){branch on op->output{
+    Parent::Some(dst:Int)=>{branch when{dst==current=>{writes=writes->append(op);},else=>unit};},Parent::None=>unit
+   };};
+  };};
+  branch when{writes->length()!=1=>{break;},else=>unit};
+  let writer:Operation=try atList<Operation>(writes,0);
+  branch when{
+   writer->unavailable->length()!=0=>{break;},
+   writer->code=="integer"&&writer->wide->length()==1=>{return Result<Bool,Diagnostic>::Ok(constant(try atList<Integer>(writer->wide,0)));},
+   writer->code=="value-parameter"&&writer->arguments->length()==1=>{
+    branch on try atList<Argument>(writer->arguments,0){
+     Argument::Value(term:ValueTerm)=>{return Result<Bool,Diagnostic>::Ok(constant(term->mathematical));},
+     Argument::Type(other:Int)=>{return Result<Bool,Diagnostic>::Ok(false);}
+    };
+   },
+   writer->code=="copy"&&writer->inputs->length()==1=>{current=try atList<Int>(writer->inputs,0);},
+   else=>{break;}
+  };
+ };Result<Bool,Diagnostic>::Ok(false)
+};
 // Independent forward oracle: can a read be reached before the next write?
 // Index each slot's reads/writes once. Queries still follow forward CFG edges;
 // no backward fixed-point equations or producer liveness helpers are reused.
@@ -24,7 +59,8 @@ let indexUses:Function(Store,Body):Result<Paged<Uses>,Diagnostic>=function(store
  var result:Paged<Uses>=empty<Uses>();var slotId:Int=0;
  loop over(body->slots->pages->append(body->slots->tail) as page:List<Slot>){loop over(page as slot:Slot){
   let kind:Int=(try lookup<Type>(store->types,slot->valueType))->kind;var blocks:Paged<List<Event>>=empty<List<Event>>();
-  branch when{traced(kind)=>{
+  let trace:Bool=traced(kind)&&!(kind==1&&(try smallOnly(store,body,slotId)));
+  branch when{trace=>{
    loop over(body->blocks->pages->append(body->blocks->tail) as pages:List<Block>){loop over(pages as block:Block){
     var events:List<Event>=List<Event>[];var position:Int=0;
     loop over(block->operations as op:Operation){
@@ -35,7 +71,7 @@ let indexUses:Function(Store,Body):Result<Paged<Uses>,Diagnostic>=function(store
     branch when{contains(block->terminator->inputs,slotId)=>{events=events->append(Event{operation:position,read:true});},else=>unit};
     blocks=push<List<Event>>(blocks,events);
    };};
-  },else=>unit};result=push<Uses>(result,Uses{blocks:blocks});slotId=slotId+1;
+  },else=>unit};result=push<Uses>(result,Uses{trace:trace,blocks:blocks});slotId=slotId+1;
  };};Result<Paged<Uses>,Diagnostic>::Ok(result)
 };
 let needed:Function(Body,Uses,Int,Int):Result<Bool,Diagnostic>=function(body:Body,uses:Uses,blockId:Int,start:Int):Result<Bool,Diagnostic>{
@@ -53,9 +89,7 @@ let needed:Function(Body,Uses,Int,Int):Result<Bool,Diagnostic>=function(body:Bod
 let roots:Function(Store,Body,Paged<Uses>,Int,Int,Int,List<Bits<64>>,Span):Result<Unit,Diagnostic>=function(store:Store,body:Body,uses:Paged<Uses>,block:Int,start:Int,ignored:Int,actual:List<Bits<64>>,span:Span):Result<Unit,Diagnostic>{
  try require(actual->length()==(body->slots->count+63)/64,span,"root bitmap shape");var slotId:Int=0;
  loop over(body->slots->pages->append(body->slots->tail) as page:List<Slot>){loop over(page as slot:Slot){
-  let shape:Type=try lookup<Type>(store->types,slot->valueType);
-  // Ordinary Int may reference a bigint; fixed Int/Bits remain raw.
-  let reference:Bool=traced(shape->kind);
+  let reference:Bool=(try lookup<Uses>(uses,slotId))->trace;
   let expected:Bool=slotId!=ignored&&reference&&(try needed(body,try lookup<Uses>(uses,slotId),block,start));let selected:Bool=(try wordAt(actual,slotId/64,span))->and(try mask(slotId,span))!=Bits<64>{0};
   try require(expected==selected,span,branch when{expected=>"missing live managed root",else=>"dead or scalar root retained"});slotId=slotId+1;
  };};
@@ -67,7 +101,7 @@ public let verify:Function(Store,Body,Frame):Result<Unit,Diagnostic>=function(st
  loop over(frame->points->pages->append(frame->points->tail) as page:List<Point>){loop over(page as point:Point){let block:Block=try lookup<Block>(body->blocks,point->block);try require(point->operation>=0&&point->operation<block->operations->length(),span,"root point operation bounds");
   var earlier:Int=0;loop while(earlier<id){let other:Point=try lookup<Point>(frame->points,earlier);try require(other->block!=point->block||other->operation!=point->operation,span,"duplicate root point");earlier=earlier+1;};
   let op:Operation=try atList<Operation>(block->operations,point->operation);try require(try allocating(store,body,op),span,"root point on nonallocating operation");try roots(store,body,uses,point->block,point->operation,-1,point->roots,span);
-  branch when{op->code=="call"||op->code=="field-call"=>{try roots(store,body,uses,point->block,point->operation+1,branch on op->output{Parent::None=>-1,Parent::Some(slot:Int)=>slot},point->handoff,span);},else=>{try require(point->handoff->length()==0,span,"unexpected call handoff bitmap");}};id=id+1;
+  branch when{op->code=="call"||op->code=="field-call"||op->code=="dispatch"=>{try roots(store,body,uses,point->block,point->operation+1,branch on op->output{Parent::None=>-1,Parent::Some(slot:Int)=>slot},point->handoff,span);},else=>{try require(point->handoff->length()==0,span,"unexpected call handoff bitmap");}};id=id+1;
  };};
  var expected:Int=0;var maximum:Int=8;
  loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){loop over(block->operations as op:Operation){branch when{try allocating(store,body,op)=>{expected=expected+1;},else=>unit};branch when{op->inputs->length()+4>maximum=>{maximum=op->inputs->length()+4;},else=>unit};};};};

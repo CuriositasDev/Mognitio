@@ -39,8 +39,13 @@ def assertion(expression):
 
 
 def cases():
+    yield 'tagged-transitions', (ROOT / 'tests/mgnc/fixtures/v200-rc-integers.mgn').read_text(), 0, b''
     rng = random.Random(200)
     pairs = [(H + 1, H), (-(H + 1), H), (H + 1, -H), (-(H + 1), -H), (-7, 3), (7, -3), (-7, -3)]
+    for limit in (1 << 62, 1 << 63):
+        for edge in (-limit, limit - 1):
+            for delta in (-1, 0, 1):
+                pairs.extend([(edge + delta, 1), (edge + delta, -1)])
     for width in [63, 64, 65, 127, 128, 255, 256, 511]:
         a = (1 << width) + rng.getrandbits(width)
         b = (1 << (width // 2)) + rng.getrandbits(width // 2)

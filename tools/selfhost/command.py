@@ -9,9 +9,6 @@ from pathlib import Path
 import subprocess
 
 from .client import WorkerError, request
-from .publication import Artifact
-from .testplan import cases_from
-from ..runner.suite import run_suite
 
 
 class UsageError(Exception):
@@ -114,6 +111,9 @@ def prepare_and_run(compiler, build, argv):
     if command == b"build" and len(argv) == 4 and argv[2] == b"-o":
         output, arguments = path_arg(argv[3]), []
     elif command == b"test" and len(argv) == 2:
+        # The test supervisor is not used by the CLI's other entry points.
+        from .testplan import cases_from
+        from ..runner.suite import run_suite
         output, arguments = None, []
     elif command == b"run" and (len(argv) == 2 or argv[2] == b"--"):
         output, arguments = None, argv[3:]
@@ -127,6 +127,7 @@ def prepare_and_run(compiler, build, argv):
     def cleanup_diagnostic(error):
         report(2, str(error))
 
+    from .publication import Artifact
     with Artifact(output, on_cleanup_error=cleanup_diagnostic if command == b"test" else None) as artifact:
         def ready(inputs):
             # Linux argv bytes belong to the generated program. Decode solely

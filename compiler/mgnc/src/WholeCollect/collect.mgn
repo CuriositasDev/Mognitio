@@ -12,10 +12,20 @@ let taggedRoot:Function(Code,Int):Code=function(initial:Code,next:Int):Code{
  var code:Code=initial;let strict:Int=code->nextLabel;code=fresh(code,1);code=load(code,0,14,0);code=shift(code,5,0,32);code=alu(code,133,0,0);code=jump(code,List<Int>[15,132],strict);
  code=mov(code,0,13);code=constant(code,0,0,63);code=shift(code,5,0,6);code=shift(code,4,0,3);code=alu(code,1,0,14);code=mov(code,1,12);code=shift(code,5,1,6);code=shift(code,4,1,3);code=alu(code,1,0,1);code=load(code,0,0,8);code=mov(code,1,12);code=constant(code,4,1,63);code=shiftCl(code,5,0);code=constant(code,4,0,1);code=alu(code,133,0,0);code=jump(code,List<Int>[15,132],strict);code=mov(code,0,7);code=constant(code,4,0,1);code=alu(code,133,0,0);code=jump(code,List<Int>[15,133],next);code=label(code,strict);jump(code,List<Int>[232],markLabel)
 };
+// R12 is the next possible ordinal. Scan only the remaining suffix of its
+// word, so markLabel may freely clobber RAX and RCX. BSF is baseline x86-64.
+// An empty suffix advances to the next word through nextSlot's increment.
+let seek:Function(Code,Int,Int):Code=function(initial:Code,nextSlot:Int,nextFrame:Int):Code{
+ let found:Int=initial->nextLabel;var code:Code=fresh(initial,1);
+ code=mov(code,0,12);code=shift(code,5,0,6);code=shift(code,4,0,3);code=alu(code,1,0,14);code=load(code,0,0,8);
+ code=mov(code,1,12);code=shiftCl(code,5,0);code=raw(code,List<Int>[72,15,188,192]);
+ code=jump(code,List<Int>[15,133],found);code=constant(code,1,12,63);code=jump(code,List<Int>[233],nextSlot);
+ code=label(code,found);code=alu(code,1,12,0);code=alu(code,57,12,13);jump(code,List<Int>[15,131],nextFrame)
+};
 let roots:Function(Code):Code=function(initial:Code):Code{
  var code:Code=enter(label(initial,20));let frame:Int=code->nextLabel;let slot:Int=frame+1;let nextSlot:Int=frame+2;let nextFrame:Int=frame+3;let done:Int=frame+4;code=fresh(code,5);
  code=load(code,3,15,rootHead);code=label(code,frame);code=alu(code,133,3,3);code=jump(code,List<Int>[15,132],done);code=load(code,14,3,16);code=load(code,13,14,0);code=shift(code,4,13,32);code=shift(code,5,13,32);code=immediate(code,12,0);
- code=label(code,slot);code=alu(code,57,12,13);code=jump(code,List<Int>[15,131],nextFrame);code=bit(code);code=jump(code,List<Int>[15,132],nextSlot);code=mov(code,0,12);code=shift(code,4,0,3);code=constant(code,0,0,72);code=load(code,7,3,8);code=alu(code,41,7,0);code=load(code,7,7,0);code=taggedRoot(code,nextSlot);
+ code=label(code,slot);code=alu(code,57,12,13);code=jump(code,List<Int>[15,131],nextFrame);code=seek(code,nextSlot,nextFrame);code=mov(code,0,12);code=shift(code,4,0,3);code=constant(code,0,0,72);code=load(code,7,3,8);code=alu(code,41,7,0);code=load(code,7,7,0);code=taggedRoot(code,nextSlot);
  code=label(code,nextSlot);code=constant(code,0,12,1);code=jump(code,List<Int>[233],slot);
  code=label(code,nextFrame);code=load(code,0,3,0);code=alu(code,133,0,0);code=jump(code,List<Int>[15,132],done);code=alu(code,57,0,3);code=jump(code,List<Int>[15,134],internalFailure);code=mov(code,3,0);code=jump(code,List<Int>[233],frame);
  code=label(code,done);leave(code)

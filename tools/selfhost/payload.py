@@ -40,12 +40,31 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def file_info(path):
-    mode = path.lstat().st_mode
+def _file_info(path, *, retain=False):
+    attributes = path.lstat()
+    mode = attributes.st_mode
     if not stat.S_ISREG(mode):
         raise ValueError("Expected a regular payload file")
-    data = path.read_bytes()
-    return {"size":len(data), "sha256":sha(data), "mode":stat.S_IMODE(mode)}
+    data = None
+    if retain or attributes.st_size < 1024 * 1024:
+        data = path.read_bytes()
+        size, digest = len(data), sha(data)
+    else:
+        # Hash the entire compiler without holding another image in memory.
+        with path.open("rb") as stream:
+            checksum = hashlib.sha256()
+            size = 0
+            buffer = bytearray(min(attributes.st_size, 8 * 1024 * 1024))
+            view = memoryview(buffer)
+            while count := stream.readinto(buffer):
+                checksum.update(view[:count])
+                size += count
+            digest = checksum.hexdigest()
+    return {"size":size, "sha256":digest, "mode":stat.S_IMODE(mode)}, data
+
+
+def file_info(path):
+    return _file_info(path)[0]
 
 
 def payload_identity(root, *, bootstrap_seed=False):
@@ -59,25 +78,30 @@ def payload_identity(root, *, bootstrap_seed=False):
         mode = (root / subdir).lstat().st_mode
         if not stat.S_ISDIR(mode):
             raise ValueError("Expected native payload directory")
-    if file_info(root / "payload.json")["mode"] != 0o644:
+    metadata, raw = _file_info(root / "payload.json", retain=True)
+    if metadata["mode"] != 0o644:
         raise ValueError("Invalid payload manifest mode")
-    manifest = json.loads((root / "payload.json").read_bytes())
+    manifest = json.loads(raw)
     files = manifest["files"]
     if manifest.get("schema") != 2 or set(files) != members:
         raise ValueError("Invalid native payload manifest")
+    documents = {}
     for name in members:
-        info = file_info(root / name)
+        parse = name in ("identity.json", "inventory.json", "host-lock.json")
+        info, raw = _file_info(root / name, retain=parse)
         bits = 0o755 if name in (COMPILER, "bin/mgn", "bin/mognitio-lsp") else 0o644
         if info != files[name] or info["mode"] != bits:
             raise ValueError("Payload component mismatch: " + name)
-    ident = json.loads((root / "identity.json").read_bytes())
+        if parse:
+            documents[name] = raw
+    ident = json.loads(documents["identity.json"])
     inputs = ident["inputs"]
     build = ident["build"]
     if (ident.get("schema") != 2 or inputs["format"] != 2 or inputs["target"] != "linux-amd64" or
             manifest["identity"] != ident or sha(canonical(inputs)) != build or
             ident["components"] != dict.fromkeys(COMPONENTS, build)):
         raise ValueError("Native build identity mismatch")
-    inventory = json.loads((root / "inventory.json").read_bytes())
+    inventory = json.loads(documents["inventory.json"])
     if sha(canonical(inventory)) != inputs["source"]:
         raise ValueError("Source inventory identity mismatch")
     sources = {row["path"]: row for row in inventory}
@@ -85,7 +109,7 @@ def payload_identity(root, *, bootstrap_seed=False):
         row = sources[original]
         if files[path]["sha256"] != row["sha256"] or files[path]["size"] != row["bytes"]:
             raise ValueError("Payload helper belongs to a different build: " + path)
-    host_lock = json.loads((root / "host-lock.json").read_bytes())
+    host_lock = json.loads(documents["host-lock.json"])
     if files[HOST]["sha256"] != host_lock["adapterSha256"]:
         raise ValueError("Native host adapter differs from its qualified build")
     embedded = request(root / COMPILER, build, "identity", timeout=10)

@@ -5,9 +5,13 @@ use Mgnc\ForestData\{ForestNode};
 use Mgnc\NodeStorage\{getNode};
 use Mgnc\Projection\{site};
 use Mgnc\Cursor\{Terminal,scanAt};
-public let extent:Function(SyntaxForest,Int):Result<Span,Diagnostic>=function(tree:SyntaxForest,id:Int):Result<Span,Diagnostic>{
- let first:Span=try site(tree,id);let node:ForestNode=try getNode(tree->nodes,id);
- branch when{node->end<=node->start=>{return Result<Span,Diagnostic>::Ok(first);},else=>unit};
+// The parser's cursor counts two parts per token. A single complete token
+// already has its exact end. A split at a generic close still needs scanAt.
+public let nodeExtent:Function(SyntaxForest,ForestNode,Span):Result<Span,Diagnostic>=function(tree:SyntaxForest,node:ForestNode,first:Span):Result<Span,Diagnostic>{
+ branch when{node->end<=node->start||node->end==node->start+2&&node->end%2==0=>{return Result<Span,Diagnostic>::Ok(first);},else=>unit};
  let half:Bool=node->end%2==1;let last:Terminal=try scanAt(tree->source,node->end-branch when{half=>1,else=>2},half);
  Result<Span,Diagnostic>::Ok(Span{start:first->start,end:last->token->end,line:first->line,column:first->column})
+};
+public let extent:Function(SyntaxForest,Int):Result<Span,Diagnostic>=function(tree:SyntaxForest,id:Int):Result<Span,Diagnostic>{
+ let first:Span=try site(tree,id);nodeExtent(tree,try getNode(tree->nodes,id),first)
 };

@@ -1,5 +1,5 @@
 namespace Mgnc\WholeMachineCheck;
-use Mgnc\WholeIntegerPoolMachine\{verify as integerPoolMachine};
+use Mgnc\WholeIntegerPoolMachine\{Reference,Fragment,LabelIndex,Fragments,indexLabels,indexed as integerPoolMachine,fragment};
 use Mgnc\WholeContractMachine\{verify as contracts};
 use Mgnc\WholeDirectoryMachine\{verify as directory};
 use Mgnc\WholePathMachine\{verify as paths};
@@ -9,6 +9,8 @@ use Mgnc\WholeBinaryProof\{Proof,selected as checkedBinary,expected as binaryExp
 use Mgnc\WholeNumericResultCheck\{Expected,selected as checkedNumeric,expected as numericExpected};
 use Mgnc\WholeNumericProof\{bytes as numericBytes};
 use Mgnc\MathValue\{Integer};
+use Mgnc\TypeData\{Type};
+use Mgnc\WholeRootCheck\{trackedSlots};
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
 use Mgnc\Machine\{Code,Record,flush};
@@ -20,11 +22,9 @@ use Mgnc\WholeEffects\{allocating};
 use Mgnc\WholeHelpers\{Helper,registry};
 use Mgnc\WholeHelperCheck\{verify as helpers};
 use Mgnc\WholeStandardProof\{helper as standardHelper,descriptors as standardDescriptors};
-use Mgnc\WholeChecks\{require};
+use Mgnc\WholeChecks\{require,slotType,present};
 use Mgnc\Tables\{atList};
 use Mgnc\IntMap\{Map,create,get,put};
-type Reference=product{offset:Int;kind:Int;target:Int;};
-type Fragment=product{bytes:List<Int>;references:List<Reference>;};
 let bytes:Function(Int,Int):List<Int>=function(value:Int,count:Int):List<Int>{
  var remaining:Int=value;var result:List<Int>=List<Int>[];var index:Int=0;loop while(index<count){let rem:Int=remaining%256;result=result->append(branch when{rem<0=>rem+256,else=>rem});remaining=remaining/256-branch when{rem<0=>1,else=>0};index=index+1;};result
 };
@@ -32,12 +32,77 @@ let append:Function(List<Int>,List<Int>):List<Int>=function(left:List<Int>,right
 let same:Function(List<Int>,List<Int>):Bool=function(left:List<Int>,right:List<Int>):Bool{
  branch when{left->length()!=right->length()=>{return false;},else=>unit};var i:Int=0;loop over(left as value:Int){branch on right->at(i){Result<Int,IndexError>::Ok(other:Int)=>{branch when{value!=other=>{return false;},else=>unit};},Result<Int,IndexError>::Err(error:IndexError)=>{return false;}};i=i+1;};true
 };
+// Check straight-line instructions in their original records. Flattening a
+// large list constructor by appending individual bytes repeatedly copies its
+// entire prefix. Inspect each operand in order and keep displacement checks.
+let fieldMatches:Function(Code,Int,List<Int>,Int,Int):Result<Bool,Diagnostic>=function(code:Code,index:Int,opcode:List<Int>,kind:Int,value:Int):Result<Bool,Diagnostic>{
+ let item:Record=try lookup<Record>(code->records,index);
+ Result<Bool,Diagnostic>::Ok(item->kind==kind&&item->value==value&&same(item->bytes,opcode))
+};
+let straight:Function(Native,Body,Code,Operation,Int,Int,Int,Span):Result<Unit,Diagnostic>=function(plan:Native,body:Body,code:Code,op:Operation,start:Int,end:Int,bitmap:Int,span:Span):Result<Unit,Diagnostic>{
+ let index:Int=start+1;let list:Bool=op->code=="list";
+ let count:Int=branch when{list=>8+op->inputs->length()*2,else=>2};
+ try require(start>=0&&end-index==count,span,"machine source region");
+ branch when{
+  list=>{
+   let root:Record=try lookup<Record>(code->records,index);
+   try require(bitmap>=0&&root->kind==5&&root->target==bitmap&&same(root->bytes,List<Int>[72,184])&&(try fieldMatches(code,index+1,List<Int>[72,137,133],3,-48)),span,"allocation root descriptor handoff");
+  },
+  else=>unit
+ };
+ let output:Int=try present(op->output,span,"machine result slot");
+ try require(try fieldMatches(code,end-1,List<Int>[72,137,133],3,-72-8*output),span,"machine result root handoff");
+ branch when{
+  list=>{
+   let descriptor:Int=try get(plan->layouts->types,try slotType(body,output));
+   let putStack:List<Int>=List<Int>[72,137,132,36];let move:List<Int>=List<Int>[72,184];let fetch:List<Int>=List<Int>[72,139,133];
+   try require((try fieldMatches(code,index+2,move,4,0))&&(try fieldMatches(code,index+3,putStack,3,0)),span,"list environment");
+   try require(descriptor>=0&&(try fieldMatches(code,index+4,move,4,descriptor))&&(try fieldMatches(code,index+5,putStack,3,8)),span,"list descriptor");
+   var cursor:Int=index+6;var displacement:Int=16;
+   loop over(op->inputs as input:Int){
+    try require((try fieldMatches(code,cursor,fetch,3,-72-8*input))&&(try fieldMatches(code,cursor+1,putStack,3,displacement)),span,"list input handoff");
+    cursor=cursor+2;displacement=displacement+8;
+   };
+   // The preceding whole-code pass checks membership of the call target.
+   let call:Record=try lookup<Record>(code->records,cursor);
+   try require(call->kind==2&&same(call->bytes,List<Int>[232]),span,"list constructor call");
+  },
+  op->code=="copy"=>{
+   let input:Int=try atList<Int>(op->inputs,0);
+   try require(try fieldMatches(code,index,List<Int>[72,139,133],3,-72-8*input),span,"copy source slot");
+  },
+  else=>{
+   try require(try fieldMatches(code,index,List<Int>[72,184],4,op->integer),span,"boolean or unit value");
+  }
+ };
+ Result<Unit,Diagnostic>::Ok(unit)
+};
 let range:Function(List<Int>,Int,Int):List<Int>=function(values:List<Int>,start:Int,end:Int):List<Int>{var result:List<Int>=List<Int>[];var i:Int=branch when{start<0=>0,else=>start};let stop:Int=branch when{end>values->length()=>values->length(),else=>end};loop while(i<stop){branch on values->at(i){Result<Int,IndexError>::Ok(value:Int)=>{result=result->append(value);},Result<Int,IndexError>::Err(error:IndexError)=>unit};i=i+1;};result};
-let fragment:Function(Code,Map,Int,Int,Span):Result<Fragment,Diagnostic>=function(code:Code,labels:Map,start:Int,end:Int,span:Span):Result<Fragment,Diagnostic>{
- var cursor:Int=try get(labels,start);let limit:Int=try get(labels,end);try require(cursor>=0&&limit>cursor,span,"machine source region");cursor=cursor+1;
- var data:List<Int>=List<Int>[];var refs:List<Reference>=List<Reference>[];
- loop while(cursor<limit){let record:Record=try lookup<Record>(code->records,cursor);data=append(data,record->bytes);branch when{record->kind==2||record->kind==5=>{refs=refs->append(Reference{offset:data->length(),kind:record->kind,target:record->target});data=append(data,bytes(0,branch when{record->kind==2=>4,else=>8}));},record->kind==3||record->kind==4=>{data=append(data,bytes(record->value,branch when{record->kind==3=>4,else=>8}));},else=>unit};cursor=cursor+1;
- };Result<Fragment,Diagnostic>::Ok(Fragment{bytes:data,references:refs})
+// The independent backwards root proof establishes the right operand's tag.
+// Check both the fast path and the fallback against the original operation.
+let checkConstant:Function(Operation,Fragment,Span):Result<Unit,Diagnostic>=function(op:Operation,part:Fragment,span:Span):Result<Unit,Diagnostic>{
+ let right:Int=try atList<Int>(op->inputs,1);
+ let name:String=op->code;let math:Bool=name=="add"||name=="sub";
+ let base:Int=branch when{math=>17,else=>0};
+ let left:Int=try atList<Int>(op->inputs,0);
+ let prefix:List<Int>=append(append(append(List<Int>[72,139,133],bytes(-72-8*left,4)),List<Int>[72,139,141]),bytes(-72-8*right,4));
+ try require(same(range(part->bytes,base,base+14),prefix),span,"immediate operand loads");
+ let before:List<Int>=branch when{
+  name=="add"=>List<Int>[168,1,116,14,72,141,81,255,72,1,194,112,5,72,137,208,235,5,232],
+  name=="sub"=>List<Int>[168,1,116,17,72,141,81,255,73,137,192,73,41,208,112,5,76,137,192,235,5,232],
+  else=>List<Int>[168,1,116,5,72,57,200,235,8,232]
+ };
+ let call:Int=base+14+before->length();
+ try require(same(range(part->bytes,base+14,call),before),span,"immediate tag or overflow branch");
+ let ordinal:Int=branch when{math=>1,else=>0};
+ try require(part->references->length()==ordinal+1,span,"immediate fallback references");
+ let helper:Reference=try atList<Reference>(part->references,ordinal);
+ let target:Int=branch when{name=="add"=>200,name=="sub"=>201,else=>205};
+ try require(helper->offset==call&&helper->kind==2&&helper->target==target,span,"immediate fallback call");
+ let flags:Int=branch when{name=="eq"=>148,name=="ne"=>149,name=="lt"=>156,name=="le"=>158,name=="gt"=>159,else=>157};
+ let after:List<Int>=branch when{math=>List<Int>[],else=>List<Int>[72,133,192,64,15,flags,192,72,15,182,192]};
+ try require(part->bytes->length()==call+4+after->length()+7&&same(range(part->bytes,call+4,part->bytes->length()-7),after),span,"immediate operation join");
+ Result<Unit,Diagnostic>::Ok(unit)
 };
 let occurrences:Function(List<Int>,List<Int>):Int=function(data:List<Int>,pattern:List<Int>):Int{
  var count:Int=0;var window:List<Int>=List<Int>[];
@@ -76,7 +141,7 @@ let rootsAt:Function(PointIndex,Paged<Int>,Int):Result<Map,Diagnostic>=function(
 };
 
 public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,initial:Code):Result<Unit,Diagnostic>{
- let span:Span=Span{start:0,end:0,line:1,column:1};let code:Code=flush(initial);try integerPoolMachine(plan,code);var labels:Map=create();var callable:Map=create();var index:Int=0;
+ let span:Span=Span{start:0,end:0,line:1,column:1};let code:Code=flush(initial);let labelIndex:LabelIndex=try indexLabels(code);let labels:Map=labelIndex->labels;let integerFragments:Fragments=try integerPoolMachine(plan,code,labels);var callable:Map=create();
  var io:List<Int>=List<Int>[];loop over(plan->globals->pages->append(plan->globals->tail) as page:List<Global>){loop over(page as item:Global){branch when{item->standard!=""=>{io=io->append((try standardHelper(plan,item)));},else=>unit};};};
  // Index emitted standard pointers independently in one pass. Preserve each
  // global's register failure before its identity-count failure.
@@ -88,7 +153,7 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
  loop over(plan->procedures->pages->append(plan->procedures->tail) as page:List<Procedure>){loop over(page as procedure:Procedure){callable=try put(callable,procedure->entry,1);};};
  loop over(plan->constructors->pages->append(plan->constructors->tail) as page:List<Constructor>){loop over(page as item:Constructor){callable=try put(callable,item->entry,1);};};
 
- loop over(code->records->pages->append(code->records->tail) as page:List<Record>){var recordCursor1:Int=0;loop while(recordCursor1<page->length()){let record:Record=try atList<Record>(page,recordCursor1);recordCursor1=recordCursor1+1;branch when{record->kind==1=>{try require(record->target>=0&&record->target<code->nextLabel&&(try get(labels,record->target))<0,span,"machine label ownership");labels=try put(labels,record->target,index);},else=>unit};index=index+1;};};
+ try require(labelIndex->owned,span,"machine label ownership");
  let abiPosition:Int=try get(labels,abiRevisionLabel);try require(plan->abiRevision==3&&abiPosition>=0,span,"machine private value ABI membership");let abiWord:Record=try lookup<Record>(code->records,abiPosition+1);let afterABI:Record=try lookup<Record>(code->records,abiPosition+2);try require(abiWord->kind==4&&abiWord->bytes->length()==0&&abiWord->value==3&&afterABI->kind==1&&afterABI->target==descriptorTableLabel,span,"machine private value ABI revision data");
  loop over(entries as helper:Helper){try require((try get(labels,helper->id))>=0,span,"unlinked runtime helper");};
  loop over(plan->globals->pages->append(plan->globals->tail) as page:List<Global>){loop over(page as value:Global){branch when{value->standard!=""=>{try standardAllocations(plan,code,labels,value,span);},else=>unit};};};
@@ -98,6 +163,7 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
  };};
  var owner:Int=0;loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
   let body:Body=instance->body;let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);var blockId:Int=0;
+  let tracked:Paged<Bool>=try trackedSlots(plan->concrete->types,body);
   // Prologue must save every private callee-save register before any call.
   let first:Record=try lookup<Record>(code->records,(try get(labels,procedure->entry))+1);
   try require(same(range(first->bytes,0,12),List<Int>[85,72,137,229,83,65,84,65,85,65,86,65])&&(try atList<Int>(first->bytes,12))==87,span,"source callee-save prologue");
@@ -108,7 +174,23 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
 
    loop over(block->operations as op:Operation){
     let following:Int=branch when{position+1<markers->length()=>try atList<Int>(markers,position+1),else=>terminal};
-    let part:Fragment=try fragment(code,labels,try atList<Int>(markers,position),following,span);
+    let marker:Int=try atList<Int>(markers,position);
+    branch when{op->unavailable->length()==0&&(op->code=="list"||op->code=="copy"||op->code=="boolean"||op->code=="unit")&&(branch on op->output{Parent::None=>false,Parent::Some(out:Int)=>true})=>{
+     let bitmap:Int=branch when{op->code=="list"=>try get(pointRoots,position),else=>-1};
+     try straight(plan,body,code,op,try get(labels,marker),try get(labels,following),bitmap,span);
+     position=position+1;continue;
+    },else=>unit};
+    let part:Fragment=branch when{
+     op->code=="integer"||op->code=="value-parameter"=>try lookup<Fragment>(integerFragments->parts,try get(integerFragments->sites,marker)),
+     else=>try fragment(code,labels,marker,following,span)
+    };
+    branch when{op->inputs->length()==2&&op->unavailable->length()==0&&
+     (op->code=="add"||op->code=="sub"||op->code=="eq"||op->code=="ne"||op->code=="lt"||op->code=="le"||op->code=="gt"||op->code=="ge")=>{
+     let right:Int=try atList<Int>(op->inputs,1);
+     branch when{!(try lookup<Bool>(tracked,right))&&(try lookup<Type>(plan->concrete->types->types,try slotType(body,right)))->kind==1=>{
+      try checkConstant(op,part,span);
+     },else=>unit};
+    },else=>unit};
     branch when{try checkedBinary(plan->concrete->types,body,op)=>{try binary(plan,body,op,part,span);},else=>unit};
     branch when{try checkedNumeric(plan->concrete->types,body,op)=>{try numeric(plan,body,op,part,span);},else=>unit};
      branch when{op->code=="typed-integer"=>{try require(op->wide->length()==1&&part->references->length()==0&&part->bytes->length()==17,span,"numeric literal instruction shape");let expected:List<Int>=append(List<Int>[72,184],try numericBytes(try atList<Integer>(op->wide,0),op->origin->span));try require(same(range(part->bytes,0,10),expected),span,"numeric literal word encoding");},else=>unit};let length:Int=part->bytes->length();try require(length>0,span,"missing emitted source operation");
@@ -125,8 +207,19 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
      branch when{op->code=="product"||op->code=="variant"=>{var calls:Int=0;loop over(part->references as reference:Reference){branch when{reference->kind==2&&reference->offset>0&&(try atList<Int>(part->bytes,reference->offset-1))==232=>{calls=calls+1;try require(reference->target==10,span,"aggregate allocation helper");},else=>unit};};try require(calls==1,span,"aggregate initialization safepoint");},else=>unit};
     },else=>unit};position=position+1;
    };
-   let term:Terminator=block->terminator;branch when{term->code=="return"=>{
-    let following:Int=branch when{blockId+1<body->blocks->count=>procedure->blocks+blockId+1,else=>procedure->endLabel};let returned:Fragment=try fragment(code,labels,terminal,following,span);let slot:Int=try atList<Int>(term->inputs,0);
+   let term:Terminator=block->terminator;branch when{term->code=="jump"=>{
+    // Check the physical successor, without replaying the emitter's order.
+    let target:Int=procedure->blocks+(try atList<Int>(term->targets,0));
+    let site:Int=try get(labels,terminal);
+    let edge:Record=try lookup<Record>(code->records,site+1);
+    try require(site>=0&&edge->target==target&&((edge->kind==1&&edge->bytes->length()==0)||(edge->kind==2&&same(edge->bytes,List<Int>[233]))),span,"machine jump successor");
+   },term->code=="return"=>{
+    let site:Int=try get(labels,terminal);
+    // Three memory displacements, stack extent, and a raw pop/ret suffix.
+    let following:Record=try lookup<Record>(code->records,site+6);
+    try require(site>=0&&following->kind==1&&(following->target==procedure->endLabel||(following->target>=procedure->blocks&&following->target<procedure->blocks+body->blocks->count)),span,"machine return boundary");
+    let returned:Fragment=try fragment(code,labels,terminal,following->target,span);
+    let slot:Int=try atList<Int>(term->inputs,0);
     var expected:List<Int>=append(List<Int>[72,139,133],bytes(-72-slot*8,4));expected=append(expected,List<Int>[72,139,149,192,255,255,255,73,137,151,0,0,0,0,72,129,196]);expected=append(expected,bytes(procedure->frame->extent-40,4));expected=append(expected,List<Int>[65,95,65,94,65,93,65,92,91,93,195]);
     try require(returned->references->length()==0&&same(returned->bytes,expected),span,"nonallocating return handoff and callee-save restore");
    },else=>unit};blockId=blockId+1;

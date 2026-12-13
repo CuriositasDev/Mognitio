@@ -26,48 +26,42 @@ public let emit:Function(Code):Code=function(initial:Code):Code{
  var code:Code=initial;
 // mgn_add
  code=label(code,addLabel);
- code=raw(code,List<Int>[65,184,0,0,0,0,235,84]);
+ code=raw(code,List<Int>[65,184,0,0,0,0,168,1,15,132,194,1,0,0,246,193,1,15,132,185,1,0,0,76,141,73,255,73,1,193,15,128,172,1,0,0,76,137,200,195]);
 // mgn_sub
  code=label(code,subLabel);
- code=raw(code,List<Int>[65,184,1,0,0,0,235,76]);
+ code=raw(code,List<Int>[65,184,1,0,0,0,168,1,15,132,154,1,0,0,246,193,1,15,132,145,1,0,0,76,141,73,255,73,137,194,77,41,202,15,128,129,1,0,0,76,137,208,195]);
 // mgn_mul
  code=label(code,mulLabel);
- code=raw(code,List<Int>[65,184,2,0,0,0,235,68]);
+ code=raw(code,List<Int>[65,184,2,0,0,0,235,109]);
 // mgn_div
  code=label(code,divLabel);
- code=raw(code,List<Int>[65,184,3,0,0,0,235,60]);
+ code=raw(code,List<Int>[65,184,3,0,0,0,235,101]);
 // mgn_rem
  code=label(code,remLabel);
- code=raw(code,List<Int>[65,184,4,0,0,0,235,52]);
+ code=raw(code,List<Int>[65,184,4,0,0,0,235,93]);
 // mgn_cmp
  code=label(code,compareLabel);
- code=raw(code,List<Int>[65,184,5,0,0,0,235,44]);
+ code=raw(code,List<Int>[65,184,5,0,0,0,168,1,15,132,87,1,0,0,246,193,1,15,132,78,1,0,0,72,57,200,184,0,0,0,0,186,1,0,0,0,72,199,193,255,255,255,255,72,15,79,194,72]);
+ code=raw(code,List<Int>[15,76,193,195]);
 // mgn_neg
  code=label(code,negateLabel);
- code=raw(code,List<Int>[168,1,116,20,65,184,6,0,0,0,73,137,193,73,209,249,73,247,217,233,132,0,0,0]);
+ code=raw(code,List<Int>[168,1,116,17,65,184,6,0,0,0,73,137,193,73,209,249,73,247,217,235,104]);
 // neg_slow
- code=raw(code,List<Int>[72,199,193,1,0,0,0,65,184,1,0,0,0,72,145,233,65,1,0,0]);
+ code=raw(code,List<Int>[72,199,193,1,0,0,0,65,184,1,0,0,0,72,145,233,8,1,0,0]);
 // fast_binary
- code=raw(code,List<Int>[168,1,15,132,57,1,0,0,246,193,1,15,132,48,1,0,0,73,137,193,73,137,202,73,209,249,73,209,250,65,131,248,0,116,57,65,131,248,1,116,56,65,131,248,2,116,55,65]);
- code=raw(code,List<Int>[131,248,5,116,94,77,133,210]);
+ code=raw(code,List<Int>[168,1,15,132,0,1,0,0,246,193,1,15,132,247,0,0,0,73,137,193,73,137,202,73,209,249,73,209,250,65,131,248,2,116,39,77,133,210]);
  code=jump(code,List<Int>[15,132],5);
- code=raw(code,List<Int>[73,137,195,76,137,200,72,153,73,247,250,65,131,248,4,116,8,73,137,193,76,137,216,235,25]);
+ code=raw(code,List<Int>[73,137,195,76,137,200,72,153,73,247,250,65,131,248,4,116,8,73,137,193,76,137,216,235,15]);
 // fast_rem
- code=raw(code,List<Int>[73,137,209,235,34]);
-// fast_add
- code=raw(code,List<Int>[77,1,209,235,15]);
-// fast_sub
- code=raw(code,List<Int>[77,41,209,235,10]);
+ code=raw(code,List<Int>[73,137,209,235,24]);
 // fast_mul
- code=raw(code,List<Int>[77,15,175,202,15,128,209,0,0,0]);
+ code=raw(code,List<Int>[77,15,175,202,15,128,180,0,0,0]);
 // fast_range
  code=raw(code,List<Int>[77,137,203,73,209,227,73,209,251,77,57,203,117,6]);
 // fast_tag
  code=raw(code,List<Int>[75,141,68,9,1,195]);
 // fast_range_slow
- code=raw(code,List<Int>[65,131,248,5,15,135,94,255,255,255,233,174,0,0,0]);
-// fast_cmp
- code=raw(code,List<Int>[77,57,209,184,0,0,0,0,186,1,0,0,0,72,199,193,255,255,255,255,72,15,79,194,72,15,76,193,195]);
+ code=raw(code,List<Int>[65,131,248,5,15,135,122,255,255,255,233,145,0,0,0]);
 // unpack
  code=raw(code,List<Int>[168,1,116,84,72,209,248,186,1,0,0,0,72,133,192,121,10,72,247,216,72,199,194,255,255,255,255]);
 // unpack_magnitude

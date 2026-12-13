@@ -123,7 +123,7 @@ def main():
     args = parser.parse_args()
     payload = args.payload.resolve()
     cli = payload / "bin/mgn"
-    channel = "rc.1" if args.rc else ("beta" if args.beta else "alpha")
+    channel = "rc.2" if args.rc else ("beta" if args.beta else "alpha")
     assert invoke([cli, "--version"]) == (0, f"Mognitio 2.0.0-{channel}\n".encode(), b"")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)

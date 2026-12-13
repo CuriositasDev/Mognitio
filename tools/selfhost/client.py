@@ -1,10 +1,9 @@
 """Use the private sequenced-packet channel of an identity-bearing compiler."""
-from dataclasses import dataclass
+from collections import namedtuple
 import os
 from pathlib import Path
 import sys
 import re
-import secrets
 import selectors
 import socket
 import subprocess
@@ -25,10 +24,7 @@ class WorkerLimit(WorkerError):
     """A bounded worker channel exhausted its capacity."""
 
 
-@dataclass(frozen=True)
-class Reply:
-    status: str
-    fields: tuple[str, ...]
+Reply = namedtuple("Reply", ("status", "fields"))
 
 
 def decimal(value, maximum):
@@ -139,7 +135,7 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
             or (on_application is not None) != (profile == "application")
             or bool(path) != (profile != "identity") or (on_ready is not None) != (profile in ("build", "suite"))):
         raise ValueError("Incorrect worker request fields")
-    rid = secrets.token_hex(16)
+    rid = os.urandom(16).hex()
     parts = ["MGN-REQUEST/1", build, rid, profile, generation, os.fspath(path)]
     if any("\0" in part for part in parts):
         raise ValueError("NUL in worker control field")

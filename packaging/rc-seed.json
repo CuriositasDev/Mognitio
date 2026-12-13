@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "candidate": "2.0.0-rc.1",
-  "version": "2.0.0-beta",
-  "build": "f3571a455fa94d02e40572dddce82169fa7cf2388d0ad23e2610c6d5f20e97fb",
+  "candidate": "2.0.0-rc.2",
+  "version": "2.0.0-rc.1",
+  "build": "4a7ec034ec4ac46217e309d274614929f178ff177cff1ac34d652760010b7d3b",
   "receipt": {
     "schema": 1,
     "bytes": 38586624,
-    "sha256": "7d48e7524ba321a0204f9cdf3d60cddccbfadbe16814f68e6fcee445b48c4177",
-    "manifestSha256": "6aaff73e10ee72e5fcd44cd376404f4a35cf239e1358469e359bc0822e2dee7a",
-    "sourceCommit": "3aa576623396349ad52ea0fcf38247bae9e47d52"
+    "sha256": "e4dca0a7890cad06490c932db7e242363d8ca5a2b1e0db5198d180c48f6cd068",
+    "manifestSha256": "342678b4077473fb12778a6827ac213055cfd6f0bcf4574e4c031b62644d3409",
+    "sourceCommit": "8dcac1a712b9abc65dd29b7db14ed10c6d5a393f"
   }
 }

@@ -47,6 +47,19 @@ int main(void){
  uint64_t wideMap[]={4294967296ULL+66,0,3,0,3};frame[1]=(uintptr_t)&wideSlots[65]+72;frame[2]=(uintptr_t)wideMap;context[17]=0;gc_test(context);assert(globalbig[1]==3&&rawonly[1]==1&&context[10]==1);
  for(size_t at=0;at<cursor;){uint64_t*o=(uint64_t*)((uint8_t*)heap+at);o[1]=1;at+=o[0];}
  uint64_t legacySlot=(uintptr_t)product,legacyMap[]={1,1};frame[1]=(uintptr_t)&legacySlot+72;frame[2]=(uintptr_t)legacyMap;gc_test(context);assert(product[1]==3&&productbig[1]==3&&rawonly[1]==1&&context[10]==2);
+ // Cross two word boundaries with holes, a live tagged immediate and
+ // unmarked pointer lookalikes. Padding must never select a physical slot.
+ uint64_t sparse[193];
+ for(int i=0;i<193;i++)sparse[i]=(uintptr_t)rawonly;
+ frame[1]=(uintptr_t)&sparse[192]+72;
+ sparse[192-63]=(uintptr_t)big;sparse[192-64]=1;
+ sparse[192-128]=(uintptr_t)globalbig;sparse[0]=(uintptr_t)boxbig;
+ uint64_t sparseMap[]={4294967296ULL+193,1ULL<<63,1,1,1,0,1,0,0};
+ frame[2]=(uintptr_t)sparseMap;
+ for(size_t at=0;at<cursor;){uint64_t*o=(uint64_t*)((uint8_t*)heap+at);o[1]=1;at+=o[0];}
+ gc_test(context);
+ assert(big[1]==3&&globalbig[1]==3&&boxbig[1]==3&&rawonly[1]==1&&context[10]==3);
+ uint64_t emptyMap[]={0};frame[2]=(uintptr_t)emptyMap;gc_test(context);assert(context[10]==0);
  puts("GC_NATIVE_TAGGED_OK immediate/global/frame/product/variant/box/closure/buffer/raw/multiword/legacy");free(heap);return 0;
 }
 '''

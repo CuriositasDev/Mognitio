@@ -24,6 +24,10 @@ public let scanAt:Function(Snapshot,Int,Bool):Result<Terminal,Diagnostic>=functi
   branch when{part!=0=>{return Result<Terminal,Diagnostic>::Err(problem("internal",location(original),"part in non-operator"));},else=>unit};
   return Result<Terminal,Diagnostic>::Ok(Terminal{token:original,next:branch when{original->kind==0=>cursor,else=>cursor+2}});
  },else=>unit};
+ // A complete operator outside a generic close needs no character slice.
+ branch when{part==0&&!genericClose&&original->text->length()>0=>{
+  return Result<Terminal,Diagnostic>::Ok(Terminal{token:original,next:cursor+2});
+ },else=>unit};
  let first:String=try character(original,part);
  branch when{part==0&&(!genericClose||first!=">")=>{return Result<Terminal,Diagnostic>::Ok(Terminal{token:original,next:cursor+2});},else=>unit};
  var text:String=first;var next:Int=advance(original,cursor);

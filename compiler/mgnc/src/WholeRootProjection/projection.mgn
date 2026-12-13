@@ -2,24 +2,59 @@ namespace Mgnc\WholeRootProjection;
 use Std\Numeric\{Bits};
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
-use Mgnc\TypeData\{Store};
+use Mgnc\TypeData\{Store,Type};
 use Mgnc\WholeIR\{Body,Slot,Block,Operation};
 use Mgnc\WholeRootFlow\{Instruction};
+use Mgnc\WholeEffects\{immediateLiteral};
 use Mgnc\WholeLayout\{managed};
 use Mgnc\WholeChecks\{require};
-use Mgnc\Facts\{mask,at,fromSlots};
+use Mgnc\Facts\{mask,words,WordEdit,beginEdit,defineEdit,finishEdit};
 use Mgnc\PruneMemo\{Map,create,get,put};
 use Mgnc\Tables\{atList};
-public type Projection=product{references:Paged<Int>;operations:Paged<Paged<Instruction>>;terms:Paged<List<Int>>;};
+public type Reference=product{slot:Int;bit:Bits<64>;};
+public type Projection=product{references:Paged<Reference>;operations:Paged<Paged<Instruction>>;terms:Paged<List<Int>>;};
 let selected:Function(Map,List<Int>,Int,Span):Result<List<Int>,Diagnostic>=function(ids:Map,slots:List<Int>,count:Int,span:Span):Result<List<Int>,Diagnostic>{
  var result:List<Int>=List<Int>[];
  loop over(slots as slot:Int){try require(slot>=0&&slot<count,span,"root projection slot bounds");let id:Int=try get(ids,slot);branch when{id>=0=>{result=result->append(id);},else=>unit};};
  Result<List<Int>,Diagnostic>::Ok(result)
 };
+// WholeDataflow proves definite assignment before concrete lowering. With no
+// incoming value and just one writer, this writer dominates each reachable
+// read. Whole IR slots have no address stores. Propagate only along copies.
+type Edge=product{destination:Int;previous:Int;};
+public let immediates:Function(Store,Body):Result<Map,Diagnostic>=function(store:Store,body:Body):Result<Map,Diagnostic>{
+ var sole:Map=create();var heads:Map=create();var edges:Paged<Edge>=empty<Edge>();var queue:Paged<Int>=empty<Int>();
+ loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){
+  loop over(block->operations as op:Operation){branch on op->output{Parent::None=>unit,Parent::Some(id:Int)=>{
+   let slot:Slot=try lookup<Slot>(body->slots,id);
+   branch when{slot->kind<=1&&(try lookup<Type>(store->types,slot->valueType))->kind==1=>{
+    let unique:Bool=(try get(sole,id))<0&&op->unavailable->length()==0;
+    sole=try put(sole,id,branch when{unique=>1,else=>0});
+    branch when{
+     unique&&(try immediateLiteral(op))=>{queue=push<Int>(queue,id);},
+     unique&&op->code=="copy"&&op->inputs->length()==1=>{
+      let source:Int=try atList<Int>(op->inputs,0);
+      let previous:Int=try get(heads,source);heads=try put(heads,source,edges->count);
+      edges=push<Edge>(edges,Edge{destination:id,previous:previous});
+     },else=>unit};
+   },else=>unit};
+  }};};
+ };};
+ var proven:Map=create();var cursor:Int=0;
+ loop while(cursor<queue->count){
+  let id:Int=try lookup<Int>(queue,cursor);cursor=cursor+1;
+  branch when{(try get(sole,id))==1=>{
+   proven=try put(proven,id,1);
+   var edgeId:Int=try get(heads,id);
+   loop while(edgeId>=0){let edge:Edge=try lookup<Edge>(edges,edgeId);queue=push<Int>(queue,edge->destination);edgeId=edge->previous;};
+  },else=>unit};
+ };Result<Map,Diagnostic>::Ok(proven)
+};
 public let project:Function(Store,Body):Result<Projection,Diagnostic>=function(store:Store,body:Body):Result<Projection,Diagnostic>{
- var references:Paged<Int>=empty<Int>();var ids:Map=create();var slotId:Int=0;
+ let proven:Map=try immediates(store,body);
+ var references:Paged<Reference>=empty<Reference>();let span:Span=(try lookup<Block>(body->blocks,body->entry))->terminator->origin->span;var ids:Map=create();var slotId:Int=0;
  loop over(body->slots->pages->append(body->slots->tail) as page:List<Slot>){loop over(page as slot:Slot){
-  branch when{try managed(store,slot->valueType)=>{ids=try put(ids,slotId,references->count);references=push<Int>(references,slotId);},else=>unit};slotId=slotId+1;
+  branch when{(try managed(store,slot->valueType))&&(try get(proven,slotId))<0=>{ids=try put(ids,slotId,references->count);references=push<Reference>(references,Reference{slot:slotId,bit:try mask(references->count,span)});},else=>unit};slotId=slotId+1;
  };};
  var operations:Paged<Paged<Instruction>>=empty<Paged<Instruction>>();var terms:Paged<List<Int>>=empty<List<Int>>();
  loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){
@@ -40,8 +75,18 @@ public let project:Function(Store,Body):Result<Projection,Diagnostic>=function(s
 // Projection commutes with each independent bit's use/kill transfer. Expand
 // only externally consumed frame maps; the read-origin verifier sees the full
 // original graph and slot numbers, never this compact analysis.
-public let expand:Function(Paged<Int>,List<Bits<64>>,Int,Span):Result<List<Bits<64>>,Diagnostic>=function(references:Paged<Int>,compact:List<Bits<64>>,count:Int,span:Span):Result<List<Bits<64>>,Diagnostic>{
- var live:List<Int>=List<Int>[];var id:Int=0;
- loop over(references->pages->append(references->tail) as page:List<Int>){var referenceCursor:Int=0;loop while(referenceCursor<page->length()){let slot:Int=try atList<Int>(page,referenceCursor);referenceCursor=referenceCursor+1;branch when{(try at(compact,id/64,span))->and(try mask(id,span))!=Bits<64>{0}=>{live=live->append(slot);},else=>unit};id=id+1;};};
- fromSlots(count,live,span)
+public let expand:Function(Paged<Reference>,List<Bits<64>>,Int,Span):Result<List<Bits<64>>,Diagnostic>=function(references:Paged<Reference>,compact:List<Bits<64>>,count:Int,span:Span):Result<List<Bits<64>>,Diagnostic>{
+ var live:WordEdit=beginEdit(words(count,false));var start:Int=0;
+ loop over(compact as word:Bits<64>){
+  branch when{word!=Bits<64>{0}=>{
+   var id:Int=start;var remaining:Bits<64>=word;
+   loop while(id<start+64&&id<references->count&&remaining!=Bits<64>{0}){
+    let ref:Reference=try lookup<Reference>(references,id);
+    branch when{remaining->and(ref->bit)!=Bits<64>{0}=>{
+     live=try defineEdit(live,ref->slot,span);remaining=remaining->and(ref->bit->not());
+    },else=>unit};id=id+1;
+   };
+   try require(remaining==Bits<64>{0},span,"root projection padding");
+  },else=>unit};start=start+64;
+ };finishEdit(live,span)
 };

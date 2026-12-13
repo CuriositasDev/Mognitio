@@ -30,7 +30,7 @@ def valid_text(text):
     if not isinstance(text, str):
         raise InputError("Full synchronization requires text")
     try:
-        size = len(text.encode("utf-8"))
+        size = len(text) if text.isascii() else len(text.encode("utf-8"))
     except UnicodeError as error:
         raise InputError("Source contains an isolated surrogate") from error
     if size > SOURCE_BYTES:

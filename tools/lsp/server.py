@@ -37,6 +37,7 @@ class Server:
         self.documents, self.pending, self.result, self.published = {}, {}, None, set()
         self.generation = 0
         self.dirty = False
+        self.prepared = None
         self.worker = None
         self.projection = None
         self.token_job, self.token_cache = None, {}
@@ -165,6 +166,7 @@ class Server:
         self.projection = None
         self.token_job, self.token_cache = None, {}
         self.dirty = True
+        self.prepared = None
         self.cancel_worker()
         for id in list(self.pending):
             self.error(id, -32801, "Content modified")
@@ -248,6 +250,7 @@ class Server:
                 for pending in list(self.pending):
                     self.error(pending, -32800, "Server shutting down")
                 self.pending.clear()
+                self.prepared = None
                 self.state = "shutdown"
                 self.response(id)
             elif method == "$/cancelRequest":
@@ -283,15 +286,21 @@ class Server:
     def run_analysis(self):
         if not self.dirty or self.state != "running" or self.retiring:
             return
-        self.dirty = False
-        try:
-            snapshot = discover(self.root, self.documents)
-        except InputError as error:
-            self.log(str(error))
-            self.notify("window/showMessage", {"type": 2, "message": str(error)})
-            self.snapshot = {"root": self.root, "sources": {}}
-            self.accept({"diagnostics": [], "tokens": {}, "complete": False})
+        if self.prepared is None:
+            try:
+                self.prepared = discover(self.root, self.documents)
+            except InputError as error:
+                self.dirty = False
+                self.log(str(error))
+                self.notify("window/showMessage", {"type": 2, "message": str(error)})
+                self.snapshot = {"root": self.root, "sources": {}}
+                self.accept({"diagnostics": [], "tokens": {}, "complete": False})
+            # Poll once without blocking before launching a worker. Requests
+            # queued during discovery can be cancelled before serialization.
+            # A newer edit invalidates the prepared snapshot in changed().
             return
+        self.dirty = False
+        snapshot, self.prepared = self.prepared, None
         self.snapshot = snapshot
         for uri, reason in snapshot.get("unavailable", {}).items():
             self.notify("window/showMessage", {"type": 2, "message": reason + ": " + uri})
@@ -414,7 +423,8 @@ class Server:
     def run(self):
         try:
             while True:
-                for key, _ in self.selector.select(0 if self.projection or (self.result is not None and self.pending) else 0.025):
+                ready = self.prepared is not None or self.projection or (self.result is not None and self.pending)
+                for key, _ in self.selector.select(0 if ready else 0.025):
                     if key.data == "parent":
                         return 1
                     data = os.read(0, 65536)

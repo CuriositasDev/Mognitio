@@ -17,7 +17,7 @@ def verify(graph, payload, seed, output, rc=False):
     output.mkdir(parents=True)
     frozen = validate_frozen(graph / "inputs")
     identity = payload_identity(payload)
-    channel = "rc.1" if rc else "beta"
+    channel = "rc.2" if rc else "beta"
     assert identity["version"] == "2.0.0-" + channel and identity["inputs"] == frozen["inputs"]
     assert identity["inputs"]["mode"] == ("rc" if rc else "beta")
     if rc:
@@ -25,14 +25,15 @@ def verify(graph, payload, seed, output, rc=False):
         verify_rc(graph, payload, identity)
     assert not identity["inputs"]["dirty"]
     edges = json.loads((graph / "generations.json").read_bytes())
-    assert set(edges) == {"B", "C"}
+    roles = ("C", "D") if rc else ("B", "C")
+    assert set(edges) == ({"B", "C", "D"} if rc else {"B", "C"})
     assert edges["B"]["producerCompiler"]["sha256"] == identity["inputs"]["seed"]["sha256"]
-    assert edges["C"]["producerCompiler"] == file_info(payload / COMPILER)
+    assert edges["D" if rc else "C"]["producerCompiler"] == file_info(payload / COMPILER)
     assert edges["C"]["producer"] == identity["build"]
-    assert (graph / "B/compiler").read_bytes() == (graph / "C/compiler").read_bytes()
+    assert (graph / roles[0] / "compiler").read_bytes() == (graph / roles[1] / "compiler").read_bytes()
     stage = runpy.run_path(str(ROOT / "scripts/build-native-toolchain.py"))["stage_payload"]
     results = {}
-    for role in ("B", "C"):
+    for role in roles:
         work = graph / role
         edge = edges[role]
         assert edge["isolated"] and edge == json.loads((work / "generation.json").read_bytes())
@@ -43,7 +44,7 @@ def verify(graph, payload, seed, output, rc=False):
         folder = output / role
         folder.mkdir()
         current = payload
-        if role == "C":
+        if role == roles[1]:
             current = folder / "payload"
             stage(work / "inputs", current, payload / HOST, frozen, work / "compiler", input_mode=0o700)
         assert file_info(current / "payload.json") == edge["payloadManifest"] == file_info(payload / "payload.json")
@@ -56,6 +57,8 @@ def verify(graph, payload, seed, output, rc=False):
 
         # Assertion sites embed the input spelling in the ELF. Supply the same
         # relative path from separate generation directories for a byte comparison.
+        if rc:
+            run("v200-rc-operations", "--payload", current)
         run("v200-alpha-integers", "--compiler", current / COMPILER, "--output", "integers")
         run("v200-alpha-bootstrap", "--seed-payload", seed, "--rc-payload" if rc else "--beta-payload", current, "--output", folder / "migration")
         run("v200-alpha-commands", "--rc" if rc else "--beta", "--payload", current)
@@ -70,8 +73,8 @@ def verify(graph, payload, seed, output, rc=False):
                           for v in migration["cross_version"] if v["case"].startswith(channel + "-")],
             "elf": migration["reproducible_elf_sha256"],
         }
-    assert results["B"]["migration"] and results["C"]["migration"]
-    assert results["B"] == results["C"], "Generation observations differ"
+    assert all(results[role]["migration"] for role in roles)
+    assert results[roles[0]] == results[roles[1]], "Generation observations differ"
     print("PASS isolated self-build, identical compiler, native integer and migration cases, CLI, ELF, test and LSP")
 
 

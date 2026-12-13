@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 from tools.selfhost.prerelease import generate
 alpha = Path("/usr/local/mognitio-alpha")
 checkout = Path("/usr/local/mognitio-src")
-launch = subprocess.run
+launch = subprocess.Popen
 
 
 def verify(base):
@@ -42,14 +42,19 @@ echo verified >../proof
         if leak:
             index = next(i for i, arg in enumerate(args) if arg == "--tmpfs" and args[i+1] == leak)
             del args[index:index+2]
-        return launch(args, capture_output=True, **kwargs)
+        return launch(args, stderr=errors, **kwargs)
 
-    with patch.dict(generate.__globals__, ROOT=checkout), patch("subprocess.run", with_layout):
+    with (tempfile.TemporaryFile() as errors, patch.dict(generate.__globals__, ROOT=checkout),
+          patch("subprocess.Popen", with_layout)):
         for leak in (alpha, checkout, None):
+            errors.seek(0)
+            errors.truncate()
             try:
                 generate(producer, work, ["build"], True, alpha)
-            except subprocess.CalledProcessError as exc:
-                assert leak and b"Original bootstrap input visible" in exc.stderr, exc.stderr
+            except subprocess.CalledProcessError:
+                errors.seek(0)
+                message = errors.read()
+                assert leak and b"Original bootstrap input visible" in message, message
                 assert not proof.exists()
             else:
                 assert not leak and proof.read_text() == "verified\n"

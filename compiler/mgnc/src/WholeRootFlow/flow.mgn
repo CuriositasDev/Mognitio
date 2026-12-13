@@ -3,7 +3,7 @@ use Std\Numeric\{Bits};
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
 use Mgnc\WholeIR\{Body,Block,Operation};
-use Mgnc\Facts\{combine,equal,define,mask,at};
+use Mgnc\Facts\{combine,equal,define,mask,at,WordEdit,beginEdit,defineEdit,finishEdit};
 use Mgnc\PruneMemo\{Map,create,get,put};
 public type Instruction=product{output:Parent;inputs:List<Int>;span:Span;};
 public type Flow=product{versions:Paged<List<Bits<64>>>;heads:Map;};
@@ -12,12 +12,18 @@ public let incoming:Function(Flow,Int,List<Bits<64>>):Result<List<Bits<64>>,Diag
  let version:Int=try get(flow->heads,id);branch when{version<0=>Result<List<Bits<64>>,Diagnostic>::Ok(blank),else=>lookup<List<Bits<64>>>(flow->versions,version)}
 };
 let clear:Function(List<Bits<64>>,Int,Span):Result<List<Bits<64>>,Diagnostic>=function(values:List<Bits<64>>,slot:Int,span:Span):Result<List<Bits<64>>,Diagnostic>{
- var result:List<Bits<64>>=List<Bits<64>>[];var index:Int=0;let bit:Bits<64>=try mask(slot,span);
+ let bit:Bits<64>=try mask(slot,span);
+ branch when{(try at(values,slot/64,span))->and(bit)==Bits<64>{0}=>{return Result<List<Bits<64>>,Diagnostic>::Ok(values);},else=>unit};
+ var result:List<Bits<64>>=List<Bits<64>>[];var index:Int=0;
  loop over(values as word:Bits<64>){result=result->append(branch when{index==slot/64=>word->and(bit->not()),else=>word});index=index+1;};Result<List<Bits<64>>,Diagnostic>::Ok(result)
 };
 public let transfer:Function(List<Bits<64>>,Instruction):Result<List<Bits<64>>,Diagnostic>=function(after:List<Bits<64>>,op:Instruction):Result<List<Bits<64>>,Diagnostic>{
  var before:List<Bits<64>>=after;branch on op->output{Parent::None=>unit,Parent::Some(slot:Int)=>{before=try clear(before,slot,op->span);}};
- loop over(op->inputs as slot:Int){before=try define(before,slot,op->span);};Result<List<Bits<64>>,Diagnostic>::Ok(before)
+ // Coalesce adjacent updates to a word. Reads must win over the kill.
+ branch when{op->inputs->length()==0=>{return Result<List<Bits<64>>,Diagnostic>::Ok(before);},else=>unit};
+ var edit:WordEdit=beginEdit(before);
+ loop over(op->inputs as slot:Int){edit=try defineEdit(edit,slot,op->span);};
+ finishEdit(edit,op->span)
 };
 public let outgoing:Function(Flow,List<Int>,List<Int>,List<Bits<64>>,Span):Result<List<Bits<64>>,Diagnostic>=function(flow:Flow,inputs:List<Int>,targets:List<Int>,blank:List<Bits<64>>,span:Span):Result<List<Bits<64>>,Diagnostic>{
  var live:List<Bits<64>>=blank;var first:Bool=true;

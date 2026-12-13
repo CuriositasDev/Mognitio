@@ -64,6 +64,32 @@ def process_tree(pid):
     return seen
 
 
+def observed_processes(observed):
+    """Keep the start time in the identity, since a PID can be reused."""
+    remaining = set()
+    for pid, stamp in observed:
+        try:
+            fields = (Path("/proc") / str(pid) / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            if fields[19] == stamp:
+                remaining.add((pid, stamp))
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return remaining
+
+
+def finish_reaping(observed):
+    # The namespace init and bwrap's outer launcher can exit in either order.
+    # Include the bounded drain in elapsed time, keep the immediate snapshot
+    # and reject a survivor, even a zombie. Never signal a reused PID.
+    pending = observed_processes(observed)
+    initial = sorted(pid for pid, _ in pending)
+    deadline = time.monotonic() + 0.1
+    while pending and time.monotonic() < deadline:
+        time.sleep(0.002)
+        pending = observed_processes(pending)
+    return initial, sorted(pid for pid, _ in pending)
+
+
 def measure(invocation, work):
     # A timer outside bwrap can report only the launcher's few MiB. Run the
     # kernel observer inside the sandbox and sample the full tree outside.
@@ -88,17 +114,11 @@ def measure(invocation, work):
         child.kill()
         child.wait()
         raise
+    initial, remaining = finish_reaping(observed)
     elapsed = time.monotonic() - started
-    remaining = []
-    for pid, stamp in observed:
-        try:
-            fields = (Path("/proc") / str(pid) / "stat").read_bytes().rsplit(b")", 1)[1].split()
-            if fields[19] == stamp:
-                remaining.append(pid)
-        except (FileNotFoundError, ProcessLookupError):
-            pass
     usage = json.loads(resources.read_text()) if status == 0 else {}
-    usage.update(exitCode=status, elapsedSeconds=elapsed, remainingProcesses=sorted(remaining),
+    usage.update(exitCode=status, elapsedSeconds=elapsed, processesAtLauncherExit=initial,
+                 remainingProcesses=remaining,
                  sampledTreeRssKiB=peak, samples=samples,
                  maxRssKiB=max(peak, usage.get("kernelMaxRssKiB", 0)))
     resources.write_bytes(canonical(usage) + b"\n")

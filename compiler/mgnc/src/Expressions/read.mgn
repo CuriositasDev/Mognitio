@@ -4,10 +4,11 @@ use Mgnc\Data\{Span,Diagnostic};
 use Mgnc\Forest\{SyntaxForest};
 use Mgnc\ForestData\{ForestNode};
 use Mgnc\NodeStorage\{getNode};
-use Mgnc\Projection\{parts,item,text,site,concrete,failure};
+use Mgnc\Projection\{parts,item,text,site,concrete,failure,tokenAt};
 use Mgnc\BridgeLists\{leftList,expressions,conditions,reverse};
 use Mgnc\HeaderRead\{rightList};
-use Mgnc\WitnessSyntax\{extent};
+use Mgnc\WitnessSyntax\{nodeExtent};
+use Mgnc\Source\{Lexeme,location,spelling as originalText};
 use Mgnc\MetadataSyntax\{read as attributes,targets as attributeTargets};
 public type Label=product{name:String;span:Span;};
 public type Pattern=product{typeSyntax:Int;variant:Label;binder:List<Label>;annotation:List<Int>;};
@@ -15,8 +16,9 @@ public type Expression=product{syntax:Int;cursor:Int;rule:Int;span:Span;extent:S
 public let read:Function(SyntaxForest,Int):Result<Expression,Diagnostic>=function(tree:SyntaxForest,root:Int):Result<Expression,Diagnostic>{
  let id:Int=try concrete(tree,root);let node:ForestNode=try getNode(tree->nodes,id);let fields:List<Int>=try parts(tree,id);
  var children:List<Int>=List<Int>[];var annotations:List<Int>=List<Int>[];var labels:List<Label>=List<Label>[];var patterns:List<Pattern>=List<Pattern>[];var flag:Bool=false;
- let rule:Int=node->rule;let spelling:String=try text(tree,id);
- branch when{rule==ruleAttributedLocalLet||rule==ruleAttributedLocalVar=>{try attributeTargets(try attributes(tree,fields),false,try site(tree,id));},else=>unit};
+ let rule:Int=node->rule;let token:Lexeme=try tokenAt(tree,node->start);let first:Span=location(token);
+ let spelling:String=branch when{token->text!=""=>token->text,else=>try originalText(tree->source,token)};
+ branch when{rule==ruleAttributedLocalLet||rule==ruleAttributedLocalVar=>{try attributeTargets(try attributes(tree,fields),false,first);},else=>unit};
  branch when{
  rule==ruleInteger||rule==ruleString||rule==ruleTrue||rule==ruleFalse||rule==ruleUnit||rule==ruleName=>unit,
  rule==ruleGenericApply=>{annotations=annotations->append(try item(fields,1));},
@@ -86,6 +88,6 @@ public let read:Function(SyntaxForest,Int):Result<Expression,Diagnostic>=functio
   };
  },
  else=>{return Result<Expression,Diagnostic>::Err(try failure(tree,id,"internal","unhandled classified expression production"));}};
- let first:Span=try site(tree,id);let span:Span=branch when{rule==rulePackage||rule==ruleMethod||rule==ruleGenericMethod=>try extent(tree,id),rule==ruleStatementAssert=>Span{start:first->start,end:(try site(tree,try item(fields,2)))->end,line:first->line,column:first->column},else=>first};
- Result<Expression,Diagnostic>::Ok(Expression{syntax:id,cursor:node->start,rule:branch when{rule==ruleWitnessMethod=>ruleFunction,else=>rule},span:span,extent:try extent(tree,id),children:children,annotations:annotations,labels:labels,patterns:patterns,flag:flag,text:spelling})
+ let full:Span=try nodeExtent(tree,node,first);let span:Span=branch when{rule==rulePackage||rule==ruleMethod||rule==ruleGenericMethod=>full,rule==ruleStatementAssert=>Span{start:first->start,end:(try site(tree,try item(fields,2)))->end,line:first->line,column:first->column},else=>first};
+ Result<Expression,Diagnostic>::Ok(Expression{syntax:id,cursor:node->start,rule:branch when{rule==ruleWitnessMethod=>ruleFunction,else=>rule},span:span,extent:full,children:children,annotations:annotations,labels:labels,patterns:patterns,flag:flag,text:spelling})
 };

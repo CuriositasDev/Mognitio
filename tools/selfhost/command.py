@@ -9,7 +9,6 @@ from pathlib import Path
 import subprocess
 
 from .client import WorkerError, request
-from .publication import Artifact
 
 
 class UsageError(Exception):
@@ -128,6 +127,7 @@ def prepare_and_run(compiler, build, argv):
     def cleanup_diagnostic(error):
         report(2, str(error))
 
+    from .publication import Artifact
     with Artifact(output, on_cleanup_error=cleanup_diagnostic if command == b"test" else None) as artifact:
         def ready(inputs):
             # Linux argv bytes belong to the generated program. Decode solely

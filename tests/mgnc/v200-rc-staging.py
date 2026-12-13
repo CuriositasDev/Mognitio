@@ -305,6 +305,15 @@ class PackageVerification(unittest.TestCase):
 
 
 class IsolatedGeneration(unittest.TestCase):
+    def test_namespace_exit_and_persistent_child(self):
+        pending = {(37, b"1234")}
+        with patch.object(prerelease, "observed_processes", side_effect=[pending, set()]):
+            self.assertEqual(prerelease.finish_reaping(pending), ([37], []))
+        with patch.object(prerelease, "observed_processes", return_value=pending):
+            self.assertEqual(prerelease.finish_reaping(pending), ([37], [37]))
+        self.assertFalse(prerelease.observed_processes({(os.getpid(), b"not-the-current-start")}))
+
+
     def test_isolation_and_resource_record(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

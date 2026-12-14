@@ -1,0 +1,84 @@
+namespace Mgnc;
+use Mgnc\Data\{Paged,Diagnostic,empty,push,lookup};
+use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
+use Mgnc\Semantic\{SemanticProject,analyze};
+use Mgnc\WholePipeline\{prepare};
+use Mgnc\WholeIR\{Operation,Block};
+use Mgnc\WholeConcrete\{Instance};
+use Mgnc\WholeNativeData\{Native,Procedure};
+use Mgnc\WholeNativeEmit\{emit};
+use Mgnc\WholeNativeOperation\{emit as emitOperation};
+use Mgnc\WholeMachineCheck\{verify};
+use Mgnc\WholeIntegerPoolMachine\{LabelIndex,indexLabels};
+use Mgnc\Machine\{Code,Record,flush};
+use Mgnc\IntMap\{get};
+use Mgnc\PruneMemo\{Map,create,put};
+use Mgnc\Tables\{atList};
+use Mgnc\WholeChecks\{require};
+use Std\Io\{writeStdout};
+
+// Substitute only the selected operation. Keep the plan, labels, frame,
+// input slots, result slot and fallback target of the real compilation.
+let substitute:Function(Code,Int,Int,Code):Code=function(code:Code,start:Int,end:Int,replacement:Code):Code{
+ var records:Paged<Record>=empty<Record>();var index:Int=0;
+ loop over(code->records->pages->append(code->records->tail) as page:List<Record>){loop over(page as record:Record){
+  branch when{index<=start||index>=end=>{records=push<Record>(records,record);},else=>unit};
+  branch when{index==start=>{
+   loop over(replacement->records->pages->append(replacement->records->tail) as items:List<Record>){
+    loop over(items as item:Record){records=push<Record>(records,item);};
+   };
+  },else=>unit};
+  index=index+1;
+ };};
+ Code{records:records,nextLabel:code->nextLabel,pending:code->pending}
+};
+let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
+ // Exercise all eight operations. The right operands include parameters,
+ // a captured value, a pooled literal and a local with multiple writes.
+ let source:String="namespace App;let check:Function(Int,Int):Int=function(x:Int,y:Int):Int{"+
+  "let less:Function(Int):Bool=function(z:Int):Bool{z<y};discard less(x);"+
+  "var local:Int=1;local=2;discard x!=local;discard x==18446744073709551617;"+
+  "discard x<y;discard x<=y;discard x>y;discard x>=y;discard x+y;x-y};"+
+  "let main:Function(List<String>):Int=function(args:List<String>):Int{check(0,1)};";
+ let input:SourceUnit=SourceUnit{path:"input.mgn",displayPath:"input.mgn",relativePath:"input.mgn",expectedNamespace:"",text:source};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){
+  Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,
+  Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}
+ };
+ let plan:Native=try prepare(semantic);let code:Code=flush(try emit(plan));
+ try verify(plan,code);
+ let index:LabelIndex=try indexLabels(code);
+ var owner:Int=0;var rejected:Int=0;
+ loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
+  let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);var blockId:Int=0;
+  loop over(instance->body->blocks->pages->append(instance->body->blocks->tail) as blocks:List<Block>){loop over(blocks as block:Block){
+   let labels:List<Int>=try lookup<List<Int>>(procedure->operationLabels,blockId);var position:Int=0;
+   loop over(block->operations as op:Operation){
+    let name:String=op->code;
+    branch when{name=="add"||name=="sub"||name=="eq"||name=="ne"||name=="lt"||name=="le"||name=="gt"||name=="ge"=>{
+     let next:Int=branch when{position+1<labels->length()=>try atList<Int>(labels,position+1),else=>try lookup<Int>(procedure->terminatorLabels,blockId)};
+     let start:Int=try get(index->labels,try atList<Int>(labels,position));let end:Int=try get(index->labels,next);
+     let forged:Map=try put(create(),try atList<Int>(op->inputs,1),1);
+     let blank:Code=Code{records:empty<Record>(),nextLabel:code->nextLabel,pending:List<Int>[]};
+     let replacement:Code=flush(try emitOperation(blank,plan,owner,blockId,position,op,forged));
+     try require(start>=0&&start<end,op->origin->span,"invalid mutation site");
+     branch on verify(plan,substitute(code,start,end,replacement)){
+      Result<Unit,Diagnostic>::Ok(value:Unit)=>{try require(false,op->origin->span,"unproven inline operation accepted: "+name);},
+      Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{
+       try require(error->phase=="internal"&&error->message=="whole IR: integer direct helper call",op->origin->span,"unexpected rejection: "+error->message);
+       rejected=rejected+1;
+      }
+     };
+    },else=>unit};position=position+1;
+   };blockId=blockId+1;
+  };};owner=owner+1;
+ };};
+ assert rejected==9;
+ Result<Unit,Diagnostic>::Ok(unit)
+};
+let main:Function(List<String>):Int=function(args:List<String>):Int{
+ branch on test(){
+  Result<Unit,Diagnostic>::Ok(value:Unit)=>{discard writeStdout("INTEGER_SELECTION_OK rejected=9\n");0},
+  Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{discard writeStdout(error->message+"\n");1}
+ }
+};

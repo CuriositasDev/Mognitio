@@ -12,9 +12,10 @@ from tools.lsp.server import Server
 class NativeServer(Server):
     editor_profiles = (1,)
 
-    def __init__(self, payload, identity, compiler):
+    def __init__(self, payload, identity, compiler, release_session):
         super().__init__(payload, identity)
         self.compiler = compiler
+        self.release_session = release_session
         self.scratch = tempfile.TemporaryDirectory(prefix="mgn-lsp-jobs-")
 
     def start_worker(self, generation):
@@ -30,8 +31,9 @@ class NativeServer(Server):
             raise
         return worker, directory.cleanup
 
-    def run(self):
-        try:
-            return super().run()
-        finally:
+    def finish_analysis(self):
+        super().finish_analysis()
+        if self.release_session is not None:
             self.scratch.cleanup()
+            self.release_session()
+            self.release_session = None

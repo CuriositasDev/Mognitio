@@ -30,6 +30,7 @@ from projection import diagnostics_steps
 
 class Server:
     editor_profiles = ()
+    readers = ()
 
     def __init__(self, payload, identity):
         self.payload, self.identity = payload, identity
@@ -252,6 +253,8 @@ class Server:
                 self.pending.clear()
                 self.prepared = None
                 self.state = "shutdown"
+                # A client can terminate the process group as soon as it sends exit.
+                self.finish_analysis()
                 self.response(id)
             elif method == "$/cancelRequest":
                 target = params.get("id")
@@ -316,7 +319,26 @@ class Server:
                 if cleanup is not None:
                     cleanup()
             self.events.put((process, generation, stdout, stderr))
-        threading.Thread(target=communicate, daemon=True).start()
+        reader = threading.Thread(target=communicate, daemon=True)
+        reader.start()
+        self.readers = tuple(t for t in self.readers if t.is_alive()) + (reader,)
+
+    def finish_analysis(self):
+        if self.worker:
+            self.worker[0].kill()
+            self.worker[0].wait(timeout=1)
+            self.worker = None
+        for process, _ in self.retiring:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=1)
+        self.retiring.clear()
+        # Worker exit can precede its reader's snapshot cleanup.
+        for reader in self.readers:
+            reader.join(timeout=1)
+            if reader.is_alive():
+                raise RuntimeError("Worker cleanup deadline exceeded")
+        self.readers = ()
 
     def accept(self, result, started=None):
         self.result = None
@@ -439,17 +461,13 @@ class Server:
                 self.supervise()
                 self.run_analysis()
         finally:
-            if self.worker:
-                self.worker[0].kill()
-                self.worker[0].wait(timeout=1)
-            for process, _ in self.retiring:
-                if process.poll() is None:
-                    process.kill()
-                process.wait(timeout=1)
-            if self.parent_fd is not None:
-                os.close(self.parent_fd)
-            self.selector.close()
-            self.memory.close()
+            try:
+                self.finish_analysis()
+            finally:
+                if self.parent_fd is not None:
+                    os.close(self.parent_fd)
+                self.selector.close()
+                self.memory.close()
 
 def main():
     from payload import payload_identity

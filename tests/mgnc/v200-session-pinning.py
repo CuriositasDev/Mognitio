@@ -119,7 +119,8 @@ class SessionTests(unittest.TestCase):
         arguments = (["mcp", str(self.project / "mognitio.toml")] if tool == "mgn" else ["--stdio"])
         process = subprocess.Popen([sys.executable, "-B", runner, tool, *arguments],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env=dict(os.environ, MGN_SESSION_TEST_PID_FILE=str(self.base / "child.pid")))
+                                   env=dict(os.environ, TMPDIR=str(self.base),
+                                            MGN_SESSION_TEST_PID_FILE=str(self.base / "child.pid")))
         self.addCleanup(self.reap, process)
         return process
 
@@ -184,24 +185,62 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(Path(f"/proc/{descendant}").exists())
         self.assertFalse(session.parent.exists())
 
-    def test_lsp_initializes_after_replacement_and_eof_cleanup(self):
+    def start_lsp(self):
         process = self.start_recorded("mognitio-lsp")
+
         def request(value):
-            wire = json.dumps(value).encode()
+            wire = json.dumps({"jsonrpc": "2.0", **value}).encode()
             process.stdin.write(f"Content-Length: {len(wire)}\r\n\r\n".encode() + wire)
             process.stdin.flush()
+            if "id" not in value:
+                return
             self.assertTrue(select.select([process.stdout], [], [], 10)[0])
             length = int(process.stdout.readline().split(b":")[1])
             self.assertEqual(process.stdout.readline(), b"\r\n")
             return json.loads(process.stdout.read(length))
-        reply = request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+
+        reply = request({"id": 1, "method": "initialize", "params": {}})
         self.assertEqual(reply["result"]["serverInfo"]["version"], "2.0.0")
+        return process, request
+
+    def test_lsp_initializes_after_replacement_and_eof_cleanup(self):
+        process, request = self.start_lsp()
         session = self.session_path()
         self.replace_install()
-        self.assertIsNone(request({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})["result"])
+        self.assertTrue(session.is_dir())
         process.stdin.close()
-        process.wait(timeout=10)
+        self.assertEqual(process.wait(timeout=10), 1)
         self.assertFalse(session.parent.exists())
+        self.assertFalse(list(self.base.glob("mgn-lsp-jobs-*")))
+
+    def test_lsp_releases_copy_and_worker_before_shutdown_reply(self):
+        # Some clients kill the process group immediately after sending exit.
+        (self.install / "tools/selfhost/analysis.py").write_text(
+            "import os, time\nfrom pathlib import Path\n"
+            "Path(os.environ['MGN_SESSION_TEST_PID_FILE']).write_text(str(os.getpid()))\n"
+            "time.sleep(60)\n")
+        process, request = self.start_lsp()
+        session = self.session_path()
+        self.replace_install()
+        request({"method": "initialized"})
+        marker = self.base / "child.pid"
+        for _ in range(500):
+            if marker.exists() and marker.stat().st_size:
+                break
+            time.sleep(.01)
+        worker = Path("/proc") / str(int(marker.read_text()))
+        self.assertTrue(worker.is_dir())
+        self.assertTrue(session.is_dir())
+        self.assertTrue(list(self.base.glob("mgn-lsp-jobs-*")))
+        self.assertIsNone(request({"id": 2, "method": "shutdown"})["result"])
+        self.assertIsNone(process.poll())
+        self.assertFalse(worker.exists())
+        self.assertFalse(list(self.base.glob("mgn-lsp-jobs-*")))
+        self.assertFalse(session.parent.exists())
+        self.assertEqual(request({"id": 3, "method": "initialize"})["error"]["code"], -32600)
+        request({"method": "exit"})
+        self.assertEqual(process.wait(timeout=10), 0)
+        self.assertTrue((self.install / "replacement").exists())
 
 
 if __name__ == "__main__":

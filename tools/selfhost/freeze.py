@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 IDENTITY = Path("src/ToolchainIdentity/identity.mgn")
 COMPILER = ("compiler/mgnc",)
 GENERATION = ("tests/mgnc/generate*.py", "tests/mgnc/grammar.txt", "src", "mognitio.asd")
-PACKAGING = ("tools", "packaging", "bin", "scripts", "VERSION")
+PACKAGING = ("tools", "packaging", "bin", "scripts", "VERSION", "LICENSE")
 OBSERVERS = tuple("tests/mgnc/" + name for name in (
     "v180_runner.py", "v180_evidence.py", "v180_observer.py", "v160_measurelib.py", "v150_measurelib.py"))
 INPUTS = COMPILER + GENERATION + PACKAGING + OBSERVERS
@@ -64,6 +64,16 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
             metadata, name = entry.split(b"\t", 1)
             bits, kind, oid = metadata.split()
             tracked[name] = (bits, oid)
+    if mode == "release":
+        ignored = subprocess.check_output(["git", "ls-files", "-z", "--others", "--ignored",
+                                           "--exclude-standard", "--", *INPUTS], cwd=root)
+        # Bytecode is never imported during generation (-IB). Reject other
+        # ignored inputs, including files hidden by a contributor's excludes.
+        for raw in filter(None, ignored.split(b"\0")):
+            path = Path(os.fsdecode(raw))
+            if not ("__pycache__" in path.parts and path.suffix == ".pyc"
+                    and stat.S_ISREG((root / path).lstat().st_mode)):
+                raise ValueError("Untracked release input: " + str(path))
     entries = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others",
                                        "--exclude-standard", "--", *INPUTS], cwd=root).split(b"\0")
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
@@ -101,9 +111,15 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
         version = (staged / "VERSION").read_text().strip()
         if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
             raise ValueError("VERSION must be a plain release version")
-        if mode == "release" and (staged / "packaging/rc-seed.json").exists():
-            raise ValueError("Use the RC builder for this prerelease checkout")
-        if mode in ("alpha", "beta", "beta-development", "rc"):
+        if mode == "release":
+            lock = json.loads((staged / "packaging/release-seed.json").read_bytes())
+            if (version != "2.0.0" or version != lock["candidate"] or lock["version"] != "2.0.0-rc.2"
+                    or lock["schema"] != 1 or lock["receipt"]["schema"] != 1):
+                raise ValueError("Expected the 2.0.0 release lock and its RC.2 producer")
+            if not (staged / "LICENSE").is_file() or json.loads(receipt.read_bytes()) != lock["receipt"]:
+                raise ValueError("Missing license or unexpected release receipt")
+            qualified_seed = {key: lock["receipt"][key] for key in seed}
+        elif mode in ("alpha", "beta", "beta-development", "rc"):
             channel = mode.split("-")[0]
             lock = json.loads((staged / f"packaging/{channel}-seed.json").read_bytes())
             qualified_seed = {key: lock["receipt"][key] for key in seed}

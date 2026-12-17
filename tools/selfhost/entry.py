@@ -1,5 +1,8 @@
 """Installed native command and language-server entries."""
+from contextlib import contextmanager
 import os
+import shutil
+import tempfile
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +14,37 @@ from tools.selfhost.command import compile_command, exit_status, report
 from tools.selfhost.payload import COMPILER, payload_identity
 
 
+@contextmanager
+def pinned_session(root, identity):
+    """Own a verified payload copy until every server worker has been reaped."""
+    with tempfile.TemporaryDirectory(prefix="mognitio-session-") as tmp:
+        session = Path(tmp) / "payload"
+        shutil.copytree(root, session, symlinks=True)
+        if payload_identity(session) != identity:
+            raise ValueError("Payload generation changed during session setup")
+        # Both servers perform lazy imports. Resolve every helper from the copy,
+        # even if command startup has already imported the installed package.
+        names = {name for name in sys.modules if name == "tools" or name.startswith("tools.")}
+        names.update(("framing", "snapshot", "budget", "projection"))
+        previous = {name: sys.modules[name] for name in names if name in sys.modules}
+        search = sys.path[:]
+        for name in names:
+            sys.modules.pop(name, None)
+        sys.path[:] = [str(session), *(p for p in search if p != str(root))]
+        try:
+            from tools.selfhost.client import WorkerError as SessionWorkerError
+            try:
+                yield session
+            except SessionWorkerError as error:
+                raise RuntimeError(str(error)) from error
+        finally:
+            for name in list(sys.modules):
+                if name == "tools" or name.startswith("tools.") or name in names:
+                    sys.modules.pop(name, None)
+            sys.modules.update(previous)
+            sys.path[:] = search
+
+
 def main(tool, argv):
     try:
         ident = payload_identity(ROOT)
@@ -19,22 +53,18 @@ def main(tool, argv):
             return 0
         if tool == "mgn":
             if argv[:1] == ["mcp"]:
-                from tools.selfhost.mcp_server import main as serve
-                return serve(argv[1:], ROOT / COMPILER, ident)
+                with pinned_session(ROOT, ident) as session:
+                    from tools.selfhost.mcp_server import main as serve
+                    return serve(argv[1:], session / COMPILER, ident,
+                                 worker_script=session / "tools/selfhost/mcp_server.py")
             return compile_command(ROOT / COMPILER, ident["build"], [os.fsencode(a) for a in argv])
         if tool != "mognitio-lsp" or argv != ["--stdio"]:
             print("usage: mognitio-lsp --stdio | --version", file=sys.stderr)
             return 2
-        import shutil
-        import tempfile
-        from tools.selfhost.language_server import NativeServer
         if os.getpgrp() != os.getpid():
             os.setsid()
-        with tempfile.TemporaryDirectory(prefix="mognitio-lsp-") as tmp:
-            session = Path(tmp) / "payload"
-            shutil.copytree(ROOT, session, symlinks=True)
-            if payload_identity(session) != ident:
-                raise ValueError("Payload generation changed during session setup")
+        with pinned_session(ROOT, ident) as session:
+            from tools.selfhost.language_server import NativeServer
             from framing import FrameError
             try:
                 return NativeServer(session, ident, session / COMPILER).run()

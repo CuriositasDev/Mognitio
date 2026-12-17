@@ -57,6 +57,7 @@ def main():
     choices.add_argument('--alpha-payload', type=Path)
     choices.add_argument('--beta-payload', type=Path)
     choices.add_argument('--rc-payload', type=Path)
+    choices.add_argument('--release-payload', type=Path)
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     args.output = args.output.resolve()
@@ -77,12 +78,15 @@ def main():
 
     seed = args.seed_payload.resolve()
     channel = 'rc.2' if args.rc_payload else ('beta' if args.beta_payload else 'alpha')
-    candidate = args.rc_payload or args.beta_payload or args.alpha_payload
+    if args.release_payload:
+        channel = 'release'
+    candidate = args.release_payload or args.rc_payload or args.beta_payload or args.alpha_payload
     if candidate:
         candidate = candidate.resolve()
     for version, payload in [('seed', seed)] + ([(channel, candidate)] if candidate else []):
         identity = json.loads((payload / 'identity.json').read_text())
-        assert identity['version'] == ('1.9.0' if version == 'seed' else '2.0.0-' + channel), identity['version']
+        expected_version = '2.0.0' if channel == 'release' else '2.0.0-' + channel
+        assert identity['version'] == ('1.9.0' if version == 'seed' else expected_version), identity['version']
         if version == 'seed':
             lock = json.loads((ROOT / 'packaging/alpha-seed.json').read_text())
             assert identity['build'] == lock['build'] and digest(payload / 'runtime/compiler') == lock['compilerSha256'], 'Unpinned seed compiler'

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -90,7 +91,29 @@ def run(args):
     else:
         raise ValueError("Unsupported payload format")
     version = identity["version"]
-    if args.rc_graph is not None:
+    release = version == "2.0.0"
+    graphs = tuple(getattr(args, key, None) for key in
+                   ("release_graph", "release_compare_graph", "release_compare_payload"))
+    rc_paths = (args.rc_graph, args.rc_compare_graph, args.rc_compare_payload)
+    if release:
+        if (schema != 2 or identity["inputs"]["mode"] != "release"
+                or any(rc_paths) or not all(graphs)):
+            raise ValueError("2.0.0 requires both release graphs and their selected payloads")
+        from tools.selfhost.prerelease import verify_release_chains
+        frozen = verify_release_chains(graphs[0].resolve(), payload, graphs[1].resolve(), graphs[2].resolve())
+        if frozen["inputs"] != identity["inputs"]:
+            raise ValueError("Release input identity mismatch")
+        checker = "scripts/verify-release-notices.py"
+        if sha(ROOT / checker) != sources[checker]["sha256"]:
+            raise ValueError("Notice checker differs from the frozen inputs")
+        notices = runpy.run_path(str(ROOT / checker))
+        notices["verify_payload"](ROOT, payload)
+        deb_version = version
+        if args.output.exists() and any(args.output.iterdir()):
+            raise ValueError("Use an empty output directory for a new release")
+    elif any(graphs) or (any(rc_paths) and not all(rc_paths)):
+        raise ValueError("Incompatible generation arguments")
+    elif args.rc_graph is not None:
         if schema != 2 or not re.fullmatch(r"2[.]0[.]0-rc[.][1-9][0-9]*", version):
             raise ValueError("RC staging requires a native 2.0 release candidate")
         from tools.selfhost.prerelease import verify_rc_chains
@@ -132,10 +155,16 @@ def run(args):
             f"Depends: {dependencies}\n"
             "Description: Mognitio compiler and language server\n"
             " A fixed compiler, frontend, standard library, and stdio language server.\n")
+        if release:
+            copyright_file = deb / "usr/share/doc/mognitio/copyright"
+            copyright_file.parent.mkdir(parents=True)
+            copyright_file.write_bytes(
+                b"Upstream: CuriositasDev\nSource: https://github.com/CuriositasDev/Mognitio\n\n"
+                + b"\n".join((installed / name).read_bytes() for name in notices["NOTICES"]))
         normalize_permissions(deb)
         deb_file = args.output / ("mognitio_" + deb_version + "-1_amd64.deb")
         write_deb(deb, deb_file)
-        if args.rc_graph is not None:
+        if release or args.rc_graph is not None:
             from tools.selfhost.prerelease import payload_tree
             expected = payload_tree(payload)
             unpacked_bundle = staging / "unpacked-bundle"
@@ -147,7 +176,26 @@ def run(args):
             for extracted in (unpacked_bundle / "mognitio/payload",
                               unpacked_deb / "usr/lib/mognitio" / identity["build"]):
                 if payload_tree(extracted) != expected or payload_identity(extracted) != identity:
-                    raise ValueError("Packaged RC content differs from selected C")
+                    raise ValueError("Packaged content differs from selected C")
+                if release:
+                    notices["verify_payload"](ROOT, extracted)
+            if release:
+                notices["verify_payload"](ROOT, unpacked_deb / "usr/lib/mognitio" / identity["build"],
+                                          unpacked_deb / "usr/share/doc/mognitio/copyright")
+                # Check the route-specific files and permissions as well.
+                if payload_tree(unpacked_bundle / "mognitio") != payload_tree(bundle):
+                    raise ValueError("Offline installer or payload changed during packaging")
+                data = {path: item for path, item in payload_tree(deb).items()
+                        if path.split("/")[0] != "DEBIAN"}
+                if payload_tree(unpacked_deb) != data:
+                    raise ValueError("Debian wrapper, documentation or payload mismatch")
+                for field, value in (("Package", "mognitio"), ("Version", "2.0.0-1"),
+                                     ("Architecture", "amd64"), ("Depends", dependencies)):
+                    actual = subprocess.check_output(["dpkg-deb", "-f", deb_file, field], text=True).strip()
+                    if actual != value:
+                        raise ValueError("Debian control field mismatch: " + field)
+                for previous in ("1.9.0-1", "2.0.0~rc.2-1"):
+                    subprocess.run(["dpkg", "--compare-versions", previous, "lt", deb_version + "-1"], check=True)
         manifest = {"schema": 1, "identity": identity,
                     "artifacts": [{"filename": p.name, "size": p.stat().st_size, "sha256": sha(p)}
                                   for p in (bundle_file, deb_file)]}
@@ -161,4 +209,7 @@ if __name__ == "__main__":
     parser.add_argument("--rc-graph", type=Path, help="Stage only the matching isolated RC build")
     parser.add_argument("--rc-compare-graph", type=Path, help="Second independent RC generation graph")
     parser.add_argument("--rc-compare-payload", type=Path, help="Second independent verified C payload")
+    parser.add_argument("--release-graph", type=Path, help="First isolated release generation graph")
+    parser.add_argument("--release-compare-graph", type=Path, help="Independent second release graph")
+    parser.add_argument("--release-compare-payload", type=Path, help="Selected second C payload")
     run(parser.parse_args())

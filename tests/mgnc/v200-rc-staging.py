@@ -103,7 +103,7 @@ class Staging(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "producer"
             shutil.copytree(rc1, root)
-            original = prerelease.payload_identity(root)
+            original = prerelease.payload_identity(root, rc_seed=True)
             self.assertEqual(original["version"], "2.0.0-rc.1")
             # Same length, permissions and mtime. Exercise a non-first hash
             # chunk, the final chunk, and each parsed metadata document.
@@ -118,11 +118,11 @@ class Staging(unittest.TestCase):
                         stream.write(bytes([byte[0] ^ 1]))
                     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
                     with self.assertRaisesRegex(ValueError, "Payload component mismatch"):
-                        prerelease.payload_identity(root)
+                        prerelease.payload_identity(root, rc_seed=True)
                     with path.open("r+b") as stream:
                         stream.seek(offset)
                         stream.write(byte)
-            self.assertEqual(prerelease.payload_identity(root), original)
+            self.assertEqual(prerelease.payload_identity(root, rc_seed=True), original)
 
     def test_pinned_rc1(self):
         _, producer = qualified_producer(rc1, "rc")

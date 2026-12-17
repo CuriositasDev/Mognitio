@@ -18,12 +18,11 @@ refines failed-commit classification rather than enabling execution. See the
 [portability policy and evidence](verification/v1.2.0-publication-review.md).
 The static analyzer, stdio language server, build identities and Linux packaging
 remain part of the toolchain.
-The [2.0.0-rc.2 staging guide](packaging/README.md#stage-200-rc2-locally)
-covers isolated self-builds and local package checks. The candidate includes
-the beta editor profile and six read-only tools via `mgn mcp <manifest>`.
-Stable editor extensions reject prerelease servers. See the
-[integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200-alpha)
-before moving a project from 1.x.
+The [2.0.0 build](packaging/README.md#build-200) starts with the verified
+RC.2 compiler. It adds arbitrary-precision ordinary integers, editor profile 1
+for the stable 0.2.1 extension and six read-only tools for saved projects via
+`mgn mcp <manifest>`. See the [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
+before moving a project from 1.x. Building a candidate does not publish it.
 
 The source-built 2.0.0-alpha candidate supports arbitrary-precision ordinary
 integers in the CLI, language server and test runner. See the
@@ -267,3 +266,9 @@ sha256sum -c verification/SHA256SUMS
 The full suite requires a non-root Linux amd64 host, Python 3, `strace`, the
 `getfacl`/`setfacl` utilities, and permission to trace its own child processes. Test allocation and collection controls are
 internal bindings, with no public CLI or environment-variable switches.
+
+## License
+
+Mognitio 2.0.0 is distributed under the [MIT License](LICENSE).
+See [third-party notices](packaging/native/NOTICES.txt) and the
+[AsmJit license](packaging/native/ASMJIT-LICENSE.txt) for the bundled adapter.

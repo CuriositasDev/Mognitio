@@ -85,6 +85,13 @@ def verify_payload(payload):
         raise ValueError("Wrong payload target")
     if version_tuple(identity["version"])[:3] >= (1, 9, 0) and identity.get("schema") != 2:
         raise ValueError("Mognitio 1.9 and later require a native payload")
+    if identity["version"] == "2.0.0":
+        if (identity["inputs"].get("mode") != "release" or identity["inputs"].get("dirty") is not False
+                or identity["inputs"].get("baseVersion") != "2.0.0"):
+            raise ValueError("Invalid 2.0.0 release identity")
+        for notice in ("LICENSE", "NOTICES.txt", "ASMJIT-LICENSE.txt"):
+            if expected.get(notice, {}).get("mode") != 0o644 or not expected[notice]["size"]:
+                raise ValueError("Missing or invalid toolchain notice: " + notice)
     if "-rc." in identity["version"]:
         if identity["inputs"].get("mode") != "rc" or identity["inputs"].get("dirty") is not False:
             raise ValueError("Invalid release candidate identity")

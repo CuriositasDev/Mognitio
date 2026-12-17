@@ -13,22 +13,26 @@ from tools.selfhost.bootstrap import validate_frozen
 from tools.selfhost.payload import COMPILER, HOST, file_info, payload_identity
 
 
-def verify(graph, payload, seed, output, rc=False):
+def verify(graph, payload, seed, output, rc=False, release=False):
     output.mkdir(parents=True)
     frozen = validate_frozen(graph / "inputs")
     identity = payload_identity(payload)
-    channel = "rc.2" if rc else "beta"
-    assert identity["version"] == "2.0.0-" + channel and identity["inputs"] == frozen["inputs"]
-    assert identity["inputs"]["mode"] == ("rc" if rc else "beta")
-    if rc:
-        from tools.selfhost.prerelease import verify_rc
-        verify_rc(graph, payload, identity)
+    channel = "release" if release else "rc.2" if rc else "beta"
+    mode = "rc" if rc else channel
+    expected = "2.0.0" if release else "2.0.0-" + channel
+    assert identity["version"] == expected and identity["inputs"] == frozen["inputs"]
+    assert identity["inputs"]["mode"] == mode
+    triple = rc or release
+    if triple:
+        from tools.selfhost.prerelease import verify_chain
+        series = json.loads((graph / "series.json").read_bytes())["series"] if release else None
+        verify_chain(graph, payload, identity, series=series)
     assert not identity["inputs"]["dirty"]
     edges = json.loads((graph / "generations.json").read_bytes())
-    roles = ("C", "D") if rc else ("B", "C")
-    assert set(edges) == ({"B", "C", "D"} if rc else {"B", "C"})
+    roles = ("C", "D") if triple else ("B", "C")
+    assert set(edges) == ({"B", "C", "D"} if triple else {"B", "C"})
     assert edges["B"]["producerCompiler"]["sha256"] == identity["inputs"]["seed"]["sha256"]
-    assert edges["D" if rc else "C"]["producerCompiler"] == file_info(payload / COMPILER)
+    assert edges["D" if triple else "C"]["producerCompiler"] == file_info(payload / COMPILER)
     assert edges["C"]["producer"] == identity["build"]
     assert (graph / roles[0] / "compiler").read_bytes() == (graph / roles[1] / "compiler").read_bytes()
     stage = runpy.run_path(str(ROOT / "scripts/build-native-toolchain.py"))["stage_payload"]
@@ -57,11 +61,11 @@ def verify(graph, payload, seed, output, rc=False):
 
         # Assertion sites embed the input spelling in the ELF. Supply the same
         # relative path from separate generation directories for a byte comparison.
-        if rc:
+        if triple:
             run("v200-rc-operations", "--payload", current)
         run("v200-alpha-integers", "--compiler", current / COMPILER, "--output", "integers")
-        run("v200-alpha-bootstrap", "--seed-payload", seed, "--rc-payload" if rc else "--beta-payload", current, "--output", folder / "migration")
-        run("v200-alpha-commands", "--rc" if rc else "--beta", "--payload", current)
+        run("v200-alpha-bootstrap", "--seed-payload", seed, f"--{mode}-payload", current, "--output", folder / "migration")
+        run("v200-alpha-commands", f"--{mode}", "--payload", current)
         integers = json.loads((folder / "integers/results.json").read_bytes())
         migration = json.loads((folder / "migration/results.json").read_bytes())
         assert integers["complete"] and migration["complete"]
@@ -82,6 +86,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ("graph", "payload", "seed-payload", "output"):
         parser.add_argument("--" + argument, required=True, type=Path)
-    parser.add_argument("--rc", action="store_true")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--rc", action="store_true")
+    channel.add_argument("--release", action="store_true")
     args = parser.parse_args()
-    verify(args.graph.resolve(), args.payload.resolve(), args.seed_payload.resolve(), args.output.resolve(), rc=args.rc)
+    verify(args.graph.resolve(), args.payload.resolve(), args.seed_payload.resolve(), args.output.resolve(),
+           rc=args.rc, release=args.release)

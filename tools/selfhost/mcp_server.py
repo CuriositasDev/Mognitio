@@ -271,12 +271,13 @@ def kill_worker(worker):
 
 
 class Server:
-    def __init__(self, root_fd, compiler, identity):
+    def __init__(self, root_fd, compiler, identity, worker_script=None):
         # Linux PR_SET_CHILD_SUBREAPER: query descendants are ours to reap.
         if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
             raise OSError("cannot own query descendants")
         self.root_fd = root_fd
         self.compiler = compiler
+        self.worker_script = Path(worker_script) if worker_script is not None else Path(__file__).resolve()
         self.identity = identity
         self.state = "new"
         self.job = None
@@ -302,7 +303,7 @@ class Server:
             self.job = None
 
     def start_job(self, request_id, name, arguments):
-        command = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker", str(self.root_fd),
+        command = [sys.executable, "-I", "-B", str(self.worker_script), "--worker", str(self.root_fd),
                    str(self.compiler), self.identity["build"]]
         scratch = tempfile.TemporaryDirectory(prefix="mgn-mcp-", dir="/tmp")
         environment = dict(os.environ, TMPDIR=scratch.name, TEMP=scratch.name, TMP=scratch.name)
@@ -502,14 +503,14 @@ def worker_main(argv):
     return 0
 
 
-def main(argv, compiler, identity):
+def main(argv, compiler, identity, *, worker_script=None):
     try:
         root_fd = open_project(argv)
     except (OSError, ValueError, TypeError):
         print("mgn mcp: expected one readable regular mognitio.toml manifest", file=sys.stderr)
         return 2
     try:
-        return Server(root_fd, Path(compiler), identity).run()
+        return Server(root_fd, Path(compiler), identity, worker_script).run()
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         print("mgn mcp: unrecoverable protocol supervisor failure", file=sys.stderr)
         return 3

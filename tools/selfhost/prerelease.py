@@ -1,4 +1,4 @@
-"""Generate and verify pinned prerelease compiler generations."""
+"""Generate and verify pinned compiler generations for prerelease and stable builds."""
 import filecmp
 import json
 import os
@@ -18,13 +18,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def qualified_producer(seed, mode):
-    channel = "rc" if mode == "rc" else "beta"
+    channel = "beta" if mode == "beta-development" else mode
+    if channel not in ("beta", "rc", "release"):
+        raise ValueError("Unknown producer profile")
     lock = json.loads((ROOT / f"packaging/{channel}-seed.json").read_bytes())
     receipt = lock["receipt"]
     if (file_info(seed / "payload.json")["sha256"] != receipt["manifestSha256"]
             or file_info(seed / COMPILER) != dict(mode=0o755, size=receipt["bytes"], sha256=receipt["sha256"])):
         raise ValueError("Unexpected bootstrap payload")
-    identity = payload_identity(seed, bootstrap_seed=channel == "beta")
+    if mode == "release" and (lock["version"] != "2.0.0-rc.2" or lock["candidate"] != "2.0.0"
+            or lock["compilerMode"] != 0o755 or file_info(seed / HOST) != lock["adapter"]):
+        raise ValueError("Invalid release producer or host adapter")
+    identity = payload_identity(seed, bootstrap_seed=channel == "beta", rc_seed=channel in ("rc", "release"))
     if (identity["build"] != lock["build"] or identity["version"] != lock["version"]
             or identity["inputs"]["commit"] != receipt["sourceCommit"] or identity["inputs"]["dirty"]):
         raise ValueError("Unexpected bootstrap identity")
@@ -33,12 +38,14 @@ def qualified_producer(seed, mode):
 
 # Check the actual mount namespace immediately before starting the producer.
 VERIFY_ISOLATION = """
-import os, sys
+import os, sys, time
 paths = sys.argv[1:sys.argv.index("--")]
 for path in paths:
     if os.path.lexists(path):
         raise SystemExit("Original bootstrap input visible inside sandbox")
 args = sys.argv[sys.argv.index("--") + 1:]
+with open("/work/start-ns", "x") as stamp:
+    stamp.write(str(time.monotonic_ns()))
 os.execv(args[0], args)
 """
 
@@ -115,8 +122,16 @@ def measure(invocation, work):
         child.wait()
         raise
     initial, remaining = finish_reaping(observed)
-    elapsed = time.monotonic() - started
+    finished_ns = time.monotonic_ns()
+    elapsed = finished_ns / 1e9 - started
     usage = json.loads(resources.read_text()) if status == 0 else {}
+    if status == 0:
+        # Separate the launcher's namespace setup from the timed build.
+        start_ns = int((work / "start-ns").read_text())
+        if not int(started * 1e9) <= start_ns < finished_ns:
+            raise ValueError("Invalid build measurement interval")
+        usage.update(commandStartNs=start_ns, reapedNs=finished_ns,
+                     commandElapsedNs=finished_ns - start_ns)
     usage.update(exitCode=status, elapsedSeconds=elapsed, processesAtLauncherExit=initial,
                  remainingProcesses=remaining,
                  sampledTreeRssKiB=peak, samples=samples,
@@ -164,25 +179,43 @@ def generate(seed, work, command, isolate, original_producer, forbidden=()):
     return measure(invocation, work)
 
 
-def build(seed, graph, destination, mode, isolate):
-    if mode not in ("beta-development", "beta", "rc") or (mode == "rc" and not isolate):
-        raise ValueError("Invalid prerelease generation options")
+def build(seed, graph, destination, mode, isolate, *, series=None, verification=None):
+    triple = mode in ("rc", "release")
+    if mode not in ("beta-development", "beta", "rc", "release") or (triple and not isolate):
+        raise ValueError("Invalid generation options")
+    if mode == "release":
+        if series not in ("E1", "E2") or verification is None:
+            raise ValueError("Release generation requires a series and the RC.2 verification record")
+        check_verification(verification)
+    elif series is not None or verification is not None:
+        raise ValueError("Release options on a prerelease build")
     original_producer = seed.resolve()
     receipt, producer = qualified_producer(seed, mode)
-    if (graph.exists() or destination.exists() or destination.is_relative_to(graph)
+    if (graph.is_relative_to(original_producer) or destination.is_relative_to(original_producer)
+            or graph.exists() or destination.exists() or destination.is_relative_to(graph)
             or graph.is_relative_to(destination)):
         raise ValueError("Use fresh, separate graph and payload directories")
     graph.mkdir(parents=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
     os.umask(0o022)
-    receipt_path = graph / ("rc1-receipt.json" if mode == "rc" else "alpha-receipt.json")
+    if mode == "release":
+        # Retain the actual A so the verifier can inspect the first edge too.
+        shutil.copytree(seed, graph / "producer", symlinks=True)
+        seed = graph / "producer"
+        shutil.copyfile(verification, graph / "rc-build-verification.json")
+        (graph / "series.json").write_bytes(canonical({"series": series, "graph": str(graph)}) + b"\n")
+        receipt_path = graph / "rc2-receipt.json"
+    else:
+        receipt_path = graph / ("rc1-receipt.json" if mode == "rc" else "alpha-receipt.json")
     receipt_path.write_bytes(canonical(receipt) + b"\n")
     source = graph / "inputs"
     freeze(ROOT, source, receipt_path, mode=mode)
     frozen = validate_frozen(source)
+    if mode == "release":
+        runpy.run_path(str(source / "scripts/verify-release-notices.py"))["source_notices"](source)
     stage = runpy.run_path(str(source / "scripts/build-native-toolchain.py"))["stage_payload"]
     edges = {}
-    roles = ("B", "C", "D") if mode == "rc" else ("B", "C")
+    roles = ("B", "C", "D") if triple else ("B", "C")
     host = {"system": platform.platform(), "python": platform.python_version(),
             "bwrap": file_info(Path(shutil.which("bwrap"))) if isolate else None,
             "timer": file_info(Path("/usr/bin/time")) if isolate else None}
@@ -194,7 +227,8 @@ def build(seed, graph, destination, mode, isolate):
         shutil.copytree(source, inputs, symlinks=True)
         if validate_frozen(source) != frozen or validate_frozen(inputs) != frozen:
             raise ValueError("Generation inputs changed")
-        producer_identity = payload_identity(seed, bootstrap_seed=mode != "rc" and role == "B")
+        profile = dict(bootstrap_seed=not triple and role == "B", rc_seed=triple and role == "B")
+        producer_identity = payload_identity(seed, **profile)
         if producer_identity != producer:
             raise ValueError("Producer changed before generation")
         producer_compiler, adapter = file_info(seed / COMPILER), file_info(seed / HOST)
@@ -203,13 +237,13 @@ def build(seed, graph, destination, mode, isolate):
         print(f"Building {role} with {producer['version']}", flush=True)
         usage = generate(seed, work, command, isolate, original_producer, forbidden)
         if (validate_frozen(source) != frozen or validate_frozen(inputs) != frozen
-                or payload_identity(seed, bootstrap_seed=mode != "rc" and role == "B") != producer):
+                or payload_identity(seed, **profile) != producer):
             raise ValueError("Generation inputs changed during generation")
         image = file_info(output)
         if image["mode"] != 0o700:
             raise ValueError("Unexpected raw compiler mode")
-        previous = "C" if mode == "rc" else "B"
-        if role == ("D" if mode == "rc" else "C") and (
+        previous = "C" if triple else "B"
+        if role == ("D" if triple else "C") and (
                 edges[previous]["output"] != image or
                 not filecmp.cmp(graph / previous / "compiler", output, shallow=False)):
             raise ValueError("Self-built compiler generations differ")
@@ -222,7 +256,10 @@ def build(seed, graph, destination, mode, isolate):
             "source": frozen["inputs"]["source"], "output": image, "isolated": isolate,
             "payloadManifest": file_info(payload / "payload.json"),
         }
-        if mode == "rc":
+        if mode == "release":
+            edges[role].update(series=series, parent={"B":"A", "C":"B", "D":"C"}[role],
+                               producerManifest=file_info(seed / "payload.json"))
+        if triple:
             edges[role].update(producerIdentity=producer, host=host, resources=usage,
                                isolation={"forbidden": list(map(str, [original_producer / COMPILER,
                                    ROOT / "compiler/mgnc/mognitio.toml", *forbidden])),
@@ -231,18 +268,21 @@ def build(seed, graph, destination, mode, isolate):
         (work / "generation.json").write_bytes(canonical(edges[role]) + b"\n")
         forbidden.append(seed / COMPILER)
         producer, seed = payload_identity(payload), payload
-    chosen = "C" if mode == "rc" else "B"
-    compared = "D" if mode == "rc" else "C"
+    chosen = "C" if triple else "B"
+    compared = "D" if triple else "C"
     if payload_tree(graph / "payloads" / chosen) != payload_tree(graph / "payloads" / compared):
         raise ValueError("Generation payloads differ")
     (graph / "generations.json").write_bytes(canonical(edges) + b"\n")
-    if mode == "rc":
+    if triple:
         (graph / "transition.json").write_bytes(canonical({
             "from": "B", "to": "C", "sameCompiler": edges["B"]["output"] == edges["C"]["output"],
             "before": edges["B"]["output"], "after": edges["C"]["output"],
         }) + b"\n")
-        verify_rc(graph, graph / "payloads/C", payload_identity(graph / "payloads/C"))
+        verify_chain(graph, graph / "payloads/C", payload_identity(graph / "payloads/C"), series=series)
     shutil.copytree(graph / "payloads" / chosen, destination)
+    if mode == "release":
+        (graph / "selection.json").write_bytes(canonical(
+            {"payload": str(destination), "series": series, "role": chosen}) + b"\n")
     print(destination)
 
 
@@ -261,21 +301,50 @@ def payload_tree(root):
     return result
 
 
+def check_verification(path):
+    lock = json.loads((ROOT / "packaging/release-seed.json").read_bytes())
+    if file_info(path)["sha256"] != lock["verificationSha256"]:
+        raise ValueError("Expected the published RC.2 build verification record")
+    proof = json.loads(path.read_bytes())
+    receipt = lock["receipt"]
+    if (proof["version"] != lock["version"] or proof["build"] != lock["build"]
+            or proof["commit"] != receipt["sourceCommit"] or proof["target"] != "linux-amd64"
+            or proof["payload_manifest_sha256"] != receipt["manifestSha256"]
+            or proof["compiler"] != dict(mode=0o700, size=receipt["bytes"], sha256=receipt["sha256"])
+            or proof["selection"]["selected"] != "C1" or proof["independent_builds"] != 2):
+        raise ValueError("RC.2 producer differs from its qualification record")
+
+
 def verify_rc(graph, payload, identity):
+    return verify_chain(graph, payload, identity, series=None)
+
+
+def verify_chain(graph, payload, identity, *, series):
     """Reconstruct B, C and D; require the selected C and its exact fixed point D."""
     frozen = validate_frozen(graph / "inputs")
-    lock = json.loads((ROOT / "packaging/rc-seed.json").read_bytes())
+    mode = "rc" if series is None else "release"
+    receipt = "rc1-receipt.json" if series is None else "rc2-receipt.json"
+    lock = json.loads((ROOT / f"packaging/{mode}-seed.json").read_bytes())
+    if series is not None:
+        if (series not in ("E1", "E2") or json.loads((graph / "series.json").read_bytes())
+                != {"series": series, "graph": str(graph)}):
+            raise ValueError("Incorrect release generation series")
+        check_verification(graph / "rc-build-verification.json")
+        _, first_producer = qualified_producer(graph / "producer", "release")
+        if file_info(graph / "inputs/packaging/release-seed.json") != dict(
+                file_info(ROOT / "packaging/release-seed.json"), mode=0o644):
+            raise ValueError("Release seed lock changed")
     seed = {key: value for key, value in lock["receipt"].items() if key != "schema"}
     inputs = identity["inputs"]
     if (identity.get("schema") != 2 or inputs != frozen["inputs"] or inputs["dirty"]
-            or inputs["mode"] != "rc" or inputs["seed"] != seed
+            or inputs["mode"] != mode or inputs["seed"] != seed
             or identity["version"] != lock["candidate"] or identity["version"] != frozen["version"]
             or identity["build"] != frozen["build"] or payload_identity(payload) != identity
-            or json.loads((graph / "rc1-receipt.json").read_bytes()) != lock["receipt"]):
-        raise ValueError("Expected the pinned RC build and its unmodified graph")
+            or json.loads((graph / receipt).read_bytes()) != lock["receipt"]):
+        raise ValueError("Expected the pinned build and its unmodified graph")
     edges = json.loads((graph / "generations.json").read_bytes())
     if list(edges) != ["B", "C", "D"]:
-        raise ValueError("Incomplete or unordered RC graph")
+        raise ValueError("Incomplete or unordered generation graph")
     producer = lock["build"]
     compiler = dict(mode=0o755, size=seed["bytes"], sha256=seed["sha256"])
     previous_identity = None
@@ -283,12 +352,25 @@ def verify_rc(graph, payload, identity):
     if (len(paths) != 2 or not Path(paths[0]).is_absolute() or not Path(paths[1]).is_absolute()
             or not paths[0].endswith("/" + COMPILER)
             or not paths[1].endswith("/compiler/mgnc/mognitio.toml")):
-        raise ValueError("Invalid RC bootstrap paths")
+        raise ValueError("Invalid bootstrap paths")
     for role in ("B", "C", "D"):
         work, current = graph / role, graph / "payloads" / role
         edge = edges[role]
         current_identity = payload_identity(current)
         image = file_info(work / "compiler")
+        if series is not None:
+            parent = {"B":"A", "C":"B", "D":"C"}[role]
+            parent_path = graph / "producer" if parent == "A" else graph / "payloads" / parent
+            usage = edge["resources"]
+            if (usage["commandStartNs"] != int((work / "start-ns").read_text())
+                    or usage["commandElapsedNs"] <= 0
+                    or usage["commandElapsedNs"] != usage["reapedNs"] - usage["commandStartNs"]):
+                raise ValueError("Invalid release resource interval")
+            if (edge["series"] != series or edge["parent"] != parent
+                    or edge["producerManifest"] != file_info(parent_path / "payload.json")
+                    or edge["adapter"] != lock["adapter"]
+                    or (role == "B" and edge["producerIdentity"] != first_producer)):
+                raise ValueError("Unexpected release producer for " + role)
         if (edge != json.loads((work / "generation.json").read_bytes())
                 or validate_frozen(work / "inputs") != frozen
                 or current_identity != identity or edge["producer"] != producer
@@ -311,17 +393,17 @@ def verify_rc(graph, payload, identity):
                                                          edge["resources"]["sampledTreeRssKiB"])
                 or edge["resources"]["elapsedSeconds"] < 0
                 or edge["host"] != edges["B"]["host"]):
-            raise ValueError("Unexpected RC generation " + role)
+            raise ValueError("Unexpected generation " + role)
         recorded_producer = edge["producerIdentity"]
         if role == "B":
             if (recorded_producer["build"] != lock["build"] or recorded_producer["version"] != lock["version"]
                     or recorded_producer["inputs"]["commit"] != seed["sourceCommit"]
                     or recorded_producer["inputs"]["dirty"]):
-                raise ValueError("Unexpected pinned RC.1 producer")
+                raise ValueError("Unexpected pinned producer")
         elif recorded_producer != previous_identity:
             raise ValueError("Broken immediate producer link")
         if role == "B":
-            paths = [*paths, paths[0]]
+            paths = [*paths, paths[0] if series is None else str(graph / "producer" / COMPILER)]
         elif role == "C":
             paths = [*paths, str(graph / "payloads/B" / COMPILER)]
         previous_identity, producer, compiler = current_identity, identity["build"], file_info(current / COMPILER)
@@ -337,12 +419,33 @@ def verify_rc(graph, payload, identity):
 
 
 def verify_rc_chains(graph, payload, other_graph, other_payload):
+    return verify_chains(graph, payload, other_graph, other_payload, release=False)
+
+
+def verify_release_chains(graph, payload, other_graph, other_payload):
+    return verify_chains(graph, payload, other_graph, other_payload, release=True)
+
+
+def verify_chains(graph, payload, other_graph, other_payload, *, release):
     """Verify two complete isolated chains and choose only the first C for distribution."""
     graph, other_graph = graph.resolve(), other_graph.resolve()
     if graph.is_relative_to(other_graph) or other_graph.is_relative_to(graph):
         raise ValueError("Use separate independent generation graphs")
-    first = verify_rc(graph, payload, payload_identity(payload))
-    second = verify_rc(other_graph, other_payload, payload_identity(other_payload))
+    if release:
+        locations = [graph, other_graph, payload.resolve(), other_payload.resolve()]
+        if any(p.is_relative_to(q) for i, p in enumerate(locations)
+               for j, q in enumerate(locations) if i != j):
+            raise ValueError("Overlapping release inputs")
+        for root, selected, series in ((graph, payload, "E1"), (other_graph, other_payload, "E2")):
+            if json.loads((root / "selection.json").read_bytes()) != {
+                    "series": series, "role": "C", "payload": str(selected.resolve())}:
+                raise ValueError("Expected the selected C for " + series)
+        for role in ("B", "C", "D"):
+            if (graph / role / "compiler").samefile(other_graph / role / "compiler"):
+                raise ValueError("Shared compiler in independent environments")
+    first = verify_chain(graph, payload, payload_identity(payload), series="E1" if release else None)
+    second = verify_chain(other_graph, other_payload, payload_identity(other_payload),
+                          series="E2" if release else None)
     if first != second:
         raise ValueError("Independent chains used different frozen inputs")
     for role in ("B", "C", "D"):

@@ -117,10 +117,10 @@ def tree_hash(root):
             for p in root.rglob("*") if p.is_file()}
 
 
-def suite(payload, rc=False):
+def suite(payload, rc=False, release=False):
     cli = payload / "bin/mgn"
     version = subprocess.run([cli, "--version"], capture_output=True, check=True).stdout.decode().strip().split(" ", 1)[1]
-    assert version == ("2.0.0-rc.2" if rc else "2.0.0-beta"), version
+    assert version == ("2.0.0" if release else "2.0.0-rc.2" if rc else "2.0.0-beta"), version
     with tempfile.TemporaryDirectory(prefix="mgn-beta-mcp-", dir="/tmp") as tmp:
         base = Path(tmp)
         project = base / "project"
@@ -321,6 +321,8 @@ let main: Function(List<String>): Int = function(args: List<String>): Int { 0 };
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path)
-    parser.add_argument("--rc", action="store_true")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--rc", action="store_true")
+    channel.add_argument("--release", action="store_true")
     args = parser.parse_args()
-    suite(args.payload.resolve(), rc=args.rc)
+    suite(args.payload.resolve(), rc=args.rc, release=args.release)

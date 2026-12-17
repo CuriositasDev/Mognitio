@@ -1,5 +1,5 @@
 """Installed native command and language-server entries."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 import shutil
 import tempfile
@@ -63,11 +63,12 @@ def main(tool, argv):
             return 2
         if os.getpgrp() != os.getpid():
             os.setsid()
-        with pinned_session(ROOT, ident) as session:
+        with ExitStack() as lease:
+            session = lease.enter_context(pinned_session(ROOT, ident))
             from tools.selfhost.language_server import NativeServer
             from framing import FrameError
             try:
-                return NativeServer(session, ident, session / COMPILER).run()
+                return NativeServer(session, ident, session / COMPILER, lease.close).run()
             except FrameError as error:
                 print("mognitio-lsp: " + str(error), file=sys.stderr)
                 return 3

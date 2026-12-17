@@ -120,11 +120,12 @@ def main():
     channel_args = parser.add_mutually_exclusive_group()
     channel_args.add_argument("--beta", action="store_true")
     channel_args.add_argument("--rc", action="store_true")
+    channel_args.add_argument("--release", action="store_true")
     args = parser.parse_args()
     payload = args.payload.resolve()
     cli = payload / "bin/mgn"
     channel = "rc.2" if args.rc else ("beta" if args.beta else "alpha")
-    assert invoke([cli, "--version"]) == (0, f"Mognitio 2.0.0-{channel}\n".encode(), b"")
+    assert invoke([cli, "--version"]) == (0, (b"Mognitio 2.0.0\n" if args.release else f"Mognitio 2.0.0-{channel}\n".encode()), b"")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         manifest = directory / "mognitio.toml"

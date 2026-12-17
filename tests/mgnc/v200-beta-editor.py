@@ -156,12 +156,16 @@ def parity(payload, root, manifest, dependency, saved, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path)
-    parser.add_argument("--rc", action="store_true")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--rc", action="store_true")
+    channel.add_argument("--release", action="store_true")
     args = parser.parse_args()
     payload = args.payload.resolve()
     protocol.PAYLOAD = payload
     version = json.loads((payload / "identity.json").read_bytes())["version"]
-    if args.rc:
+    if args.release:
+        assert version == "2.0.0"
+    elif args.rc:
         assert version == "2.0.0-rc.2"
     else:
         assert version == "2.0.0-beta" or version.startswith("2.0.0-dev.")

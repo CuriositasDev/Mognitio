@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "candidate": "2.0.0",
+  "version": "2.0.0-rc.2",
+  "build": "e26125e1ca6d57bee0a4090bf4097adae2e08967d3857ff666247658de8f6f4c",
+  "verificationSha256": "ff42f6ffb74ea6f2552e089c6ae246f6e453913ac28c9ca3f0400fd8df60bb58",
+  "compilerMode": 493,
+  "adapter": {
+    "size": 226080,
+    "sha256": "afdd60ebf9746584038c089d1f79e5774501cd29f07cd50c589282f75c7da5e2",
+    "mode": 420
+  },
+  "receipt": {
+    "schema": 1,
+    "bytes": 28267952,
+    "sha256": "a7bd59fe6ebf3945a3a0535f55342ad8a8c20816d98865dc0766c6ee7e23c123",
+    "manifestSha256": "320462f362dff564ff07bc36acadce8b1009d31a9bcc1243c978531c3b6c6383",
+    "sourceCommit": "f4db8094529916f862d0fa2f98514d52f9880280"
+  }
+}

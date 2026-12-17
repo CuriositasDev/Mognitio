@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Exercise shared server pinning and replacement with deterministic payloads."""
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import time
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools.selfhost import entry
+
+IDENTITY = {"version": "2.0.0", "build": "session-test"}
+QUERY = '''from pathlib import Path
+import os
+import subprocess
+import sys
+import time
+class ToolError(Exception): pass
+def query(root_fd, compiler, build, name, arguments):
+    if arguments.get("name") == "wait":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        Path(os.environ["MGN_SESSION_TEST_PID_FILE"]).write_text(str(child.pid))
+        time.sleep(60)
+    root = Path(__file__).resolve().parents[2]
+    assert compiler == root / "runtime/compiler"
+    assert compiler.read_text() == "original compiler"
+    assert (root / "catalog/catalog.mgn").read_text() == "original catalog"
+    return {"snapshot": build, "complete": True, "truncated": False,
+            "data": {"diagnostics": []}}
+'''
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory(prefix="mgn-session-test-")
+        self.base = Path(self.scratch.name)
+        self.install = self.base / "installed"
+        for group in ("selfhost", "lsp", "runner"):
+            shutil.copytree(ROOT / "tools" / group, self.install / "tools" / group,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        (self.install / "runtime").mkdir()
+        (self.install / "runtime/compiler").write_text("original compiler")
+        (self.install / "catalog").mkdir()
+        (self.install / "catalog/catalog.mgn").write_text("original catalog")
+        (self.install / "tools/selfhost/mcp_query.py").write_text(QUERY)
+        self.project = self.base / "project"
+        self.project.mkdir()
+        (self.project / "mognitio.toml").write_text('[project]\nname="app"\nroot_namespace="App"\n')
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def test_imports_and_workers_use_copy_after_install_removal(self):
+        previous = sys.modules["tools.selfhost.client"]
+        with patch.object(entry, "payload_identity", return_value=IDENTITY):
+            with entry.pinned_session(self.install, IDENTITY) as session:
+                from tools.selfhost import mcp_server, language_server, client
+                from tools.lsp import server
+                for module in (mcp_server, language_server, client, server):
+                    self.assertTrue(Path(module.__file__).is_relative_to(session))
+                self.assertIsNot(client, previous)
+                shutil.rmtree(self.install)
+                self.assertTrue((session / "runtime/compiler").is_file())
+                self.assertEqual((session / "catalog/catalog.mgn").read_text(), "original catalog")
+            self.assertFalse(session.exists())
+        self.assertIs(sys.modules["tools.selfhost.client"], previous)
+
+    def test_changed_copy_is_rejected_and_removed(self):
+        copied = []
+        def identity(root):
+            copied.append(root)
+            return {**IDENTITY, "build": "changed"}
+        with patch.object(entry, "payload_identity", side_effect=identity):
+            with self.assertRaisesRegex(ValueError, "generation changed"):
+                with entry.pinned_session(self.install, IDENTITY):
+                    self.fail("accepted a changed copy")
+        self.assertFalse(copied[0].parent.exists())
+
+    def test_copy_failure_removes_partial_directory(self):
+        copied = []
+        def partial(source, destination, **kwargs):
+            destination.mkdir()
+            (destination / "partial").touch()
+            copied.append(destination)
+            raise OSError("installation changed")
+        with patch.object(entry.shutil, "copytree", side_effect=partial):
+            with self.assertRaises(OSError):
+                with entry.pinned_session(self.install, IDENTITY):
+                    self.fail("accepted a partial copy")
+        self.assertFalse(copied[0].parent.exists())
+
+    def test_server_failure_removes_copy_and_restores_imports(self):
+        previous = sys.modules["tools.selfhost.client"]
+        with patch.object(entry, "payload_identity", return_value=IDENTITY):
+            with self.assertRaisesRegex(RuntimeError, "server initialization failed"):
+                with entry.pinned_session(self.install, IDENTITY) as session:
+                    raise RuntimeError("server initialization failed")
+        self.assertFalse(session.parent.exists())
+        self.assertIs(sys.modules["tools.selfhost.client"], previous)
+
+    def start_recorded(self, tool):
+        runner = self.base / "runner.py"
+        runner.write_text('import sys\nfrom pathlib import Path\n'
+                          f'sys.path.insert(0, {str(ROOT)!r})\n'
+                          'from tools.selfhost import entry\n'
+                          f'entry.ROOT=Path({str(self.install)!r})\n'
+                          'def record(root):\n'
+                          f'    Path({str(self.base / "session-path")!r}).write_text(str(root))\n'
+                          f'    return {IDENTITY!r}\n'
+                          'entry.payload_identity=record\n'
+                          'raise SystemExit(entry.main(sys.argv[1],sys.argv[2:]))\n')
+        arguments = (["mcp", str(self.project / "mognitio.toml")] if tool == "mgn" else ["--stdio"])
+        process = subprocess.Popen([sys.executable, "-B", runner, tool, *arguments],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env=dict(os.environ, MGN_SESSION_TEST_PID_FILE=str(self.base / "child.pid")))
+        self.addCleanup(self.reap, process)
+        return process
+
+    @staticmethod
+    def reap(process):
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        for stream in (process.stdin, process.stdout, process.stderr):
+            stream.close()
+
+    def replace_install(self):
+        shutil.rmtree(self.install)
+        self.install.mkdir()
+        (self.install / "replacement").write_text("new installation")
+
+    def session_path(self):
+        # The snapshot path is recorded by the test-only validator before serving.
+        return Path((self.base / "session-path").read_text())
+
+    def test_mcp_queries_after_replacement_and_eof_cleanup(self):
+        # Record the verified copy without adding hooks to the production server.
+        process = self.start_recorded("mgn")
+        def request(value):
+            process.stdin.write(json.dumps(value).encode() + b"\n")
+            process.stdin.flush()
+            self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+            return json.loads(process.stdout.readline())
+        self.assertIn("result", request({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                           "params": {"protocolVersion": "2025-11-25"}}))
+        process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        process.stdin.flush()
+        session = self.session_path()
+        self.replace_install()
+        for rid in (2, 3):
+            reply = request({"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+                             "params": {"name": "diagnostic.list"}})
+            self.assertFalse(reply["result"]["isError"], reply)
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=10), 0, process.stderr.read())
+        self.assertFalse(session.parent.exists())
+
+    def test_mcp_eof_reaps_active_worker_before_removing_copy(self):
+        process = self.start_recorded("mgn")
+        process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n')
+        process.stdin.flush()
+        self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+        self.assertIn("result", json.loads(process.stdout.readline()))
+        process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+                            b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"symbol.find","arguments":{"name":"wait"}}}\n')
+        process.stdin.flush()
+        marker = self.base / "child.pid"
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(marker.exists(), "query did not start")
+        descendant = int(marker.read_text())
+        session = self.session_path()
+        self.assertTrue(session.exists())
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=10), 0, process.stderr.read())
+        self.assertFalse(Path(f"/proc/{descendant}").exists())
+        self.assertFalse(session.parent.exists())
+
+    def test_lsp_initializes_after_replacement_and_eof_cleanup(self):
+        process = self.start_recorded("mognitio-lsp")
+        def request(value):
+            wire = json.dumps(value).encode()
+            process.stdin.write(f"Content-Length: {len(wire)}\r\n\r\n".encode() + wire)
+            process.stdin.flush()
+            self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+            length = int(process.stdout.readline().split(b":")[1])
+            self.assertEqual(process.stdout.readline(), b"\r\n")
+            return json.loads(process.stdout.read(length))
+        reply = request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(reply["result"]["serverInfo"]["version"], "2.0.0")
+        session = self.session_path()
+        self.replace_install()
+        self.assertIsNone(request({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})["result"])
+        process.stdin.close()
+        process.wait(timeout=10)
+        self.assertFalse(session.parent.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

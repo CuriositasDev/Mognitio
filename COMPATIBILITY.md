@@ -63,7 +63,15 @@ preservation of the old form's documented behavior. The next major release
 must document the removal and validate the intended rejection or other
 specified failure of programs that still depend on the removed feature.
 
-## Ordinary integers in 2.0.0-alpha
+## Ordinary integers in 2.0.0
+
+The 2.0 CLI, language server and read-only project tools use the same integer
+rules. For example, `9223372036854775807 + 1` evaluates to `9223372036854775808`.
+Ordinary integers no longer have a `toBits()` method. Existing fixed-width
+operations, `Bits`, `Bytes`, and comparison expressions passed as arguments
+remain supported. The migration examples introduced during alpha apply to 2.0.
+
+### Ordinary integers in 2.0.0-alpha
 
 Ordinary `Int` literals, values and integer template arguments can exceed the
 1.x signed 64-bit range. Decimal spelling and sign rules still apply. Ordinary

@@ -1,49 +1,48 @@
 # Linux toolchain distribution
 
-Mognitio 1.9 packages use the same verified native compiler for the CLI, test
-runner, and language server. Both Ubuntu 24.04 and 26.04 amd64 use CPython
-3.12 or later, glibc, libstdc++, and util-linux. The qualified Lisp seed is a
-build input for the first compiler generation.
-
-## Stage 2.0.0-rc.2 locally
+## Build 2.0.0
 
 Use a clean Linux amd64 checkout with Git, Python 3.12+, bubblewrap with user
-namespaces, GNU time, dpkg-deb and a fresh directory outside the source tree.
-Follow the [RC.1 build instructions](https://github.com/CuriositasDev/Mognitio/blob/v2.0.0-rc.1/packaging/README.md#stage-200-rc1-locally)
-to obtain the verified RC.1 payload. Set RC1 to that directory, OUT to an
-empty directory and SEED19 to the verified, extracted 1.9.0 payload.
+namespaces, GNU time and dpkg-deb. The CLI, runner, stdio language server and
+local MCP server share a self-hosted compiler. The packages require CPython
+3.12+, glibc, libstdc++ and util-linux on Ubuntu 24.04 or 26.04 amd64.
+
+Reproduce the [RC.2 producer from its tag](https://github.com/CuriositasDev/Mognitio/blob/v2.0.0-rc.2/packaging/README.md#stage-200-rc2-locally).
+Obtain [rc-build-verification.json](https://github.com/CuriositasDev/Mognitio/releases/download/v2.0.0-rc.2/rc-build-verification.json)
+and check it against the [producer lock](release-seed.json). Set RC2 to that
+verified C payload and PROOF to the downloaded record. Use a fresh absolute
+OUT outside the checkout. Run each series independently without sharing any
+generated files. Keep the graphs in place until verification is complete.
 
     for n in 1 2; do
-        python3 -IB scripts/build-rc-toolchain.py --rc1-payload "$RC1" \
+        python3 -IB scripts/build-release-toolchain.py --series "E$n" \
+            --rc2-payload "$RC2" --verification "$PROOF" \
             --graph "$OUT/graph$n" --output "$OUT/payload$n" || exit 1
     done
-    python3 -IB scripts/build-rc-toolchain.py --graph "$OUT/graph1" --output "$OUT/payload1" \
-        --compare-graph "$OUT/graph2" --compare-payload "$OUT/payload2"
-    python3 -IB tests/mgnc/v200-beta-generations.py --rc --graph "$OUT/graph1" \
-        --payload "$OUT/payload1" --seed-payload "$SEED19" --output "$OUT/checks"
-    python3 -IB tests/mgnc/v200-beta-editor.py --rc --payload "$OUT/payload1"
-    python3 -IB tests/mgnc/v200-beta-mcp.py --rc --payload "$OUT/payload1"
-    python3 -IB scripts/package-toolchain.py "$OUT/payload1" --rc-graph "$OUT/graph1" \
-        --rc-compare-graph "$OUT/graph2" --rc-compare-payload "$OUT/payload2" --output "$OUT/packages"
+    python3 -IB scripts/package-toolchain.py "$OUT/payload1" \
+        --release-graph "$OUT/graph1" --release-compare-graph "$OUT/graph2" \
+        --release-compare-payload "$OUT/payload2" --output "$OUT/packages"
 
-Each run checks the pinned RC.1 compiler and manifest and builds three
-isolated generations. RC.1 produces B using the previous code generator.
-B produces C, then C reproduces itself as D. The two runs must agree on B
-and all four self-generated results must agree. Only the first C is staged.
-Both archive formats are unpacked and checked against that payload.
-The Debian version is 2.0.0~rc.2-1 so it sorts between 2.0.0~rc.1-1 and 2.0.0-1. Keep it in an isolated
-test repository. Pass `--suite rc` to `scripts/apt-repository.py` with a
-disposable test signing key. The default stable suite checks Debian control
-fields and rejects prereleases even if the file has been renamed.
-Sign and check the manifest in the test environment before
-extracting the offline archive. From the verified bundle directory run
+Each series builds B from RC.2, C from B and D from C in separate mount and
+process namespaces. Packaging checks B across both series and all four C and D
+images, including their executable modes. It selects C from E1 and verifies
+the extracted contents of both packages before writing the manifest.
+The [license](../LICENSE) and third-party notices travel with the compiler.
+A Debian installation also provides /usr/share/doc/mognitio/copyright.
+An offline installation provides lib/mognitio/current/LICENSE under its prefix.
 
-    sh install.sh --prefix "$TEST_PREFIX" --version 2.0.0-rc.2
+With SEED19 pointing to the verified 1.9.0 payload, check the migration,
+editor profile and read-only tools before using a release candidate:
 
-Use a disposable prefix. Installing this prerelease requires the explicit
-version. The regular signing path and stable APT channel exclude RC packages.
-VERSION still identifies the last formal version for the legacy source tools.
-Use the matching tag for the historical build recipes below.
+    python3 -IB tests/mgnc/v200-release-staging.py --rc2-payload "$RC2" --verification "$PROOF"
+    for n in 1 2; do
+        python3 -IB tests/mgnc/v200-beta-generations.py --release --graph "$OUT/graph$n" \
+            --payload "$OUT/payload$n" --seed-payload "$SEED19" --output "$OUT/checks$n" || exit 1
+    done
+    python3 -IB tests/mgnc/v200-beta-editor.py --release --payload "$OUT/payload1"
+    python3 -IB tests/mgnc/v200-beta-mcp.py --release --payload "$OUT/payload1"
+
+Use the corresponding tags for historical builds.
 
 ## Build the 2.0.0-alpha candidate
 
@@ -90,8 +89,8 @@ The source checkout's bin/mgn is the contributor bootstrap.
 
 ## Package and verify
 
-Run scripts/package-toolchain.py PAYLOAD --output OUTPUT to create a Debian
-package, offline archive, and manifest.json from one verified release payload.
+Use the version-specific packaging command above to create a Debian package,
+offline archive and manifest.json from the same verified release payload.
 The Debian revision is separate from the upstream toolchain version.
 Packaging exports directories as 0755, executable files as 0755, and data as
 0644, regardless of the build umask or private staging directory modes. The

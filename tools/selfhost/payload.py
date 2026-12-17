@@ -28,6 +28,10 @@ SEED_SOURCES = SOURCES.copy()
 for module in ("mcp_server", "mcp_query"):
     path = f"tools/selfhost/{module}.py"
     SOURCES[path] = path
+# The producer format is selected by the caller, never by probing for
+# missing files in an installation.
+RC_SOURCES = SOURCES.copy()
+SOURCES["LICENSE"] = "LICENSE"
 COMPILER = "runtime/compiler"
 HOST = "tools/selfhost/_application.abi3.so"
 
@@ -67,8 +71,10 @@ def file_info(path):
     return _file_info(path)[0]
 
 
-def payload_identity(root, *, bootstrap_seed=False):
-    sources_expected = SEED_SOURCES if bootstrap_seed else SOURCES
+def payload_identity(root, *, bootstrap_seed=False, rc_seed=False):
+    if bootstrap_seed and rc_seed:
+        raise ValueError("Ambiguous producer format")
+    sources_expected = SEED_SOURCES if bootstrap_seed else RC_SOURCES if rc_seed else SOURCES
     members = set(sources_expected) | {COMPILER, HOST, "identity.json", "inventory.json"}
     paths = list(root.rglob("*"))
     expected_dirs = {p.as_posix() for name in members for p in Path(name).parents if p != Path(".")}
@@ -101,15 +107,22 @@ def payload_identity(root, *, bootstrap_seed=False):
             manifest["identity"] != ident or sha(canonical(inputs)) != build or
             ident["components"] != dict.fromkeys(COMPONENTS, build)):
         raise ValueError("Native build identity mismatch")
+    if ident["version"] == "2.0.0" and (bootstrap_seed or rc_seed or inputs["mode"] != "release"
+            or inputs["baseVersion"] != ident["version"] or inputs["dirty"] is not False):
+        raise ValueError("Invalid release identity")
     inventory = json.loads(documents["inventory.json"])
     if sha(canonical(inventory)) != inputs["source"]:
         raise ValueError("Source inventory identity mismatch")
     sources = {row["path"]: row for row in inventory}
+    if len(sources) != len(inventory):
+        raise ValueError("Duplicate source inventory entry")
     for path, original in sources_expected.items():
         row = sources[original]
         if files[path]["sha256"] != row["sha256"] or files[path]["size"] != row["bytes"]:
             raise ValueError("Payload helper belongs to a different build: " + path)
     host_lock = json.loads(documents["host-lock.json"])
+    if files["ASMJIT-LICENSE.txt"]["sha256"] != host_lock["asmjit"]["noticeSha256"]:
+        raise ValueError("Bundled adapter license differs from its source")
     if files[HOST]["sha256"] != host_lock["adapterSha256"]:
         raise ValueError("Native host adapter differs from its qualified build")
     embedded = request(root / COMPILER, build, "identity", timeout=10)

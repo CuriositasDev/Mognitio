@@ -2,6 +2,7 @@
 """Exercise both orders of a token cancellation without a timing race."""
 import argparse
 import importlib.util
+import inspect
 import os
 from pathlib import Path
 import shlex
@@ -55,7 +56,15 @@ def serve(payload, gate):
 
     if os.getpgrp() != os.getpid():
         os.setsid()
-    return Controlled(payload, payload_identity(payload), payload / COMPILER).run()
+    # This fixture borrows the installed payload. Observe release without
+    # deleting the caller's files, and keep supporting pre-release servers.
+    args = (payload, payload_identity(payload), payload / COMPILER)
+    if "release_session" not in inspect.signature(NativeServer).parameters:
+        return Controlled(*args).run()
+    released = threading.Event()
+    status = Controlled(*args, release_session=released.set).run()
+    assert released.is_set()
+    return status
 
 
 def run(payload):

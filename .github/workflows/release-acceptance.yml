@@ -13,7 +13,7 @@ jobs:
   packages:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -30,9 +30,13 @@ jobs:
           tag="v$(cat VERSION)"
           commit=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
           test "${#commit}" -eq 40
+          test "$commit" = "$GITHUB_SHA"
           echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
-          mkdir _release _previous
+          mkdir _release _previous _previous-native
+          gh release view "$tag" --json isDraft,tagName,body > _release-notice.json
+          python3 scripts/verify-release-notices.py --release-json _release-notice.json
           gh release download "$tag" --dir _release
+          gh release download v1.9.0 --dir _previous-native
           gh release download v0.15.0 --pattern mognitio_0.15.0-1_amd64.deb --dir _previous
           echo '07b309eb241fd55cda0f35ef13cf6754de5598c53e7e53a1dd7945952c406706  _previous/mognitio_0.15.0-1_amd64.deb' | sha256sum --check
       - name: Verify manifest approval, source identity and signature
@@ -40,17 +44,56 @@ jobs:
           APPROVED_DIGEST: ${{ inputs.manifest_sha256 }}
         run: |
           set -euo pipefail
-          python3 -c 'import hashlib,json,os,pathlib; p=pathlib.Path("_release/manifest.json"); assert hashlib.sha256(p.read_bytes()).hexdigest()==os.environ["APPROVED_DIGEST"]; i=json.loads(p.read_text())["identity"]; assert i["version"]==pathlib.Path("VERSION").read_text().strip(); assert i["inputs"]["commit"]==os.environ["RELEASE_COMMIT"] and i["inputs"]["mode"]=="release" and not i["inputs"]["dirty"]'
+          python3 - <<'PYTHON'
+          import hashlib, json, os
+          from pathlib import Path
+          path = Path("_release/manifest.json")
+          assert hashlib.sha256(path.read_bytes()).hexdigest() == os.environ["APPROVED_DIGEST"]
+          manifest = json.loads(path.read_bytes())
+          identity = manifest["identity"]
+          version = Path("VERSION").read_text().strip()
+          assert identity["version"] == version
+          assert identity["inputs"]["commit"] == os.environ["RELEASE_COMMIT"]
+          assert identity["inputs"]["mode"] == "release" and not identity["inputs"]["dirty"]
+          assert identity["inputs"]["target"] == "linux-amd64"
+          names = [item["filename"] for item in manifest["artifacts"]]
+          assert len(names) == len(set(names))
+          assert {f"mognitio-{version}-linux-amd64.tar.gz", f"mognitio_{version}-1_amd64.deb"} <= set(names)
+          PYTHON
           gpg --batch --dearmor --output _release/key.gpg packaging/mognitio.asc
           python3 scripts/verify-bundle.py --manifest _release/manifest.json --signature _release/manifest.json.asc --keyring _release/key.gpg --fingerprint C44A5AA9313FFA686779C262333C4A7C92BCBDA3
           gpgv --status-fd 1 --keyring "$PWD/_release/key.gpg" _release/manifest.json.asc _release/manifest.json | grep '^\[GNUPG:\] VALIDSIG 4245611FC8A78B4B900CDF4F6CA5FC1ED455DC71 '
+      - name: Authenticate the actual native upgrade source
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-bundle.py --manifest _previous-native/manifest.json --signature _previous-native/manifest.json.asc --keyring _release/key.gpg --fingerprint C44A5AA9313FFA686779C262333C4A7C92BCBDA3
+          gpgv --status-fd 1 --keyring "$PWD/_release/key.gpg" _previous-native/manifest.json.asc _previous-native/manifest.json | grep '^\[GNUPG:\] VALIDSIG 4245611FC8A78B4B900CDF4F6CA5FC1ED455DC71 '
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("_previous-native/manifest.json").read_bytes())
+          names = [item["filename"] for item in manifest["artifacts"]]
+          assert len(names) == len(set(names))
+          assert {"mognitio-1.9.0-linux-amd64.tar.gz", "mognitio_1.9.0-1_amd64.deb"} <= set(names)
+          identity = manifest["identity"]
+          assert identity["version"] == "1.9.0"
+          assert identity["inputs"]["mode"] == "release" and not identity["inputs"]["dirty"]
+          assert identity["inputs"]["target"] == "linux-amd64"
+          PYTHON
+      - name: Prepare runtime dependencies before disconnecting package tests
+        env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          docker build --build-arg UBUNTU="$UBUNTU" --tag "mognitio-acceptance:$UBUNTU" - <<'DOCKERFILE'
+          ARG UBUNTU
+          FROM ubuntu:${UBUNTU}
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 libzstd1 libstdc++6 util-linux
+          DOCKERFILE
       - name: Upgrade and reinstall as root, execute as an unrelated user
         env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: |
-          docker run --rm -v "$PWD:/source:ro" "ubuntu:$UBUNTU" sh -eu -c '
-            apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 libzstd1 util-linux
+          docker run --rm --network none -v "$PWD:/source:ro" "mognitio-acceptance:$UBUNTU" sh -eu -c '
             version=$(cat /source/VERSION)
             deb=/source/_release/mognitio_${version}-1_amd64.deb
             dpkg -i /source/_previous/mognitio_0.15.0-1_amd64.deb
@@ -64,4 +107,43 @@ jobs:
             dpkg -i "$deb"
             python3 /source/tests/v015-system-package-user.py --expected-version "$version"
             dpkg --purge mognitio
+            dpkg -i /source/_previous-native/mognitio_1.9.0-1_amd64.deb
+            python3 /source/tests/v015-system-package-user.py --expected-version 1.9.0
+            dpkg -i "$deb"
+            python3 /source/tests/v015-system-package-user.py --expected-version "$version"
+            build=$(python3 -c "import json;print(json.load(open(\"/source/_release/manifest.json\"))[\"identity\"][\"build\"])")
+            setpriv --reuid=65534 --regid=65534 --clear-groups python3 /source/scripts/verify-release-notices.py --payload "/usr/lib/mognitio/$build" --copyright /usr/share/doc/mognitio/copyright
+            dpkg -i "$deb"
+            setpriv --reuid=65534 --regid=65534 --clear-groups python3 /source/scripts/verify-release-notices.py --payload "/usr/lib/mognitio/$build" --copyright /usr/share/doc/mognitio/copyright
+            dpkg --purge mognitio
+            dpkg -i "$deb"
+            setpriv --reuid=65534 --regid=65534 --clear-groups python3 /source/scripts/verify-release-notices.py --payload "/usr/lib/mognitio/$build" --copyright /usr/share/doc/mognitio/copyright
+            dpkg --purge mognitio
+          '
+
+      - name: Verify offline fresh install and signed native upgrade as an ordinary user
+        env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          docker run --rm --network none -v "$PWD:/source:ro" "mognitio-acceptance:$UBUNTU" sh -eu -c '
+            version=$(cat /source/VERSION)
+            mkdir -p /bundles/new /bundles/old /work/fresh /work/upgrade
+            tar -xzf "/source/_release/mognitio-$version-linux-amd64.tar.gz" -C /bundles/new
+            tar -xzf /source/_previous-native/mognitio-1.9.0-linux-amd64.tar.gz -C /bundles/old
+            chmod 755 /work
+            chown -R 65534:65534 /work/fresh /work/upgrade
+            for route in fresh upgrade; do
+              prefix=/work/$route
+              if [ "$route" = upgrade ]; then
+                setpriv --reuid=65534 --regid=65534 --clear-groups sh /bundles/old/mognitio/install.sh --prefix "$prefix" --version 1.9.0
+                setpriv --reuid=65534 --regid=65534 --clear-groups "$prefix/bin/mgn" --version | grep -Fx "Mognitio 1.9.0"
+              fi
+              for attempt in install reinstall; do
+                setpriv --reuid=65534 --regid=65534 --clear-groups sh /bundles/new/mognitio/install.sh --prefix "$prefix" --version "$version"
+                setpriv --reuid=65534 --regid=65534 --clear-groups python3 /source/scripts/verify-release-notices.py --payload "$prefix/lib/mognitio/current"
+                setpriv --reuid=65534 --regid=65534 --clear-groups "$prefix/bin/mgn" --version | grep -Fx "Mognitio $version"
+              done
+              setpriv --reuid=65534 --regid=65534 --clear-groups sh "$prefix/lib/mognitio/uninstall.sh"
+              test ! -e "$prefix/bin/mgn"
+            done
           '

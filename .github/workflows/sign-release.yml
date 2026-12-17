@@ -24,6 +24,8 @@ jobs:
           test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
           test "$(git ls-remote origin "refs/tags/$tag" | cut -f1)" = "$GITHUB_SHA"
           mkdir _release
+          gh release view "$tag" --json isDraft,tagName,body > _release-notice.json
+          python3 scripts/verify-release-notices.py --release-json _release-notice.json
           gh release download "$tag" --dir _release
       - name: Sign and verify immutable manifest
         env:

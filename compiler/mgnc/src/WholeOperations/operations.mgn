@@ -1,6 +1,6 @@
 namespace Mgnc\WholeOperations;
 use Mgnc\Data\{Paged,Diagnostic,push,lookup,problem};
-use Mgnc\Syntax\{Parent};
+use Mgnc\Syntax\{Parent,absentParent};
 use Mgnc\SemanticValues\{Node,Symbol};
 use Mgnc\WholeIR\{Slot,Operation,Origin,TextPart};
 use Mgnc\WholeBuilder\{Builder,Plan,plan,output,operation,withSlots};
@@ -31,7 +31,7 @@ public let ordinary:Function(Builder,Plan,Node,Origin):Result<Emitted,Diagnostic
    let symbol:Int=branch on node->binding{Parent::Some(id:Int)=>id,Parent::None=>{return Result<Emitted,Diagnostic>::Err(problem("internal",node->span,"whole lowering: missing store binding"));}};
    let value:Int=try atList<Int>(inputs,inputs->length()-1);let local:Int=try get(builder->symbols,symbol);
    branch when{local>=0=>{operations=operations->append(operation("copy",Parent::Some(local),List<Int>[value],site));},else=>{
-    let base:Operation=loadSymbol(symbol,Parent::None,site);
+    let base:Operation=loadSymbol(symbol,absentParent,site);
     operations=operations->append(Operation{code:"global-store",output:base->output,inputs:List<Int>[value],unavailable:base->unavailable,symbol:base->symbol,target:base->target,arguments:base->arguments,mapping:base->mapping,integer:base->integer,minimum:base->minimum,wide:base->wide,text:base->text,origin:site});
    }};
    operations=operations->append(operation("unit",current->output,List<Int>[],site));
@@ -48,7 +48,7 @@ public let ordinary:Function(Builder,Plan,Node,Origin):Result<Emitted,Diagnostic
    let local:Int=try get(builder->symbols,symbolId);
    branch when{local>=0=>{inputs=inputs->append(local);},else=>{
     let symbol:Symbol=try lookup<Symbol>(builder->context->state->symbols,symbolId);let slot:Int=builder->slots->count;
-    builder=withSlots(builder,push<Slot>(builder->slots,Slot{valueType:symbol->valueType,kind:0,symbol:Parent::None}));
+    builder=withSlots(builder,push<Slot>(builder->slots,Slot{valueType:symbol->valueType,kind:0,symbol:absentParent}));
     operations=operations->append(loadSymbol(symbolId,Parent::Some(slot),site));inputs=inputs->append(slot);
    }};
   };

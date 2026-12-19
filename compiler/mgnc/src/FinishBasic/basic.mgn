@@ -1,7 +1,7 @@
 namespace Mgnc\FinishBasic;
 use Mgnc\Grammar\{ruleBlock,ruleFalse,ruleFunction,ruleGenericApply,ruleGroup,ruleInteger,ruleLetBinding,ruleName,ruleStatementAssert,ruleStatementAssign,ruleStatementDiscard,ruleStatementExpression,ruleString,ruleTrue,ruleUnaryNeg,ruleUnit,ruleVarBinding};
 use Mgnc\Data\{Diagnostic,lookup,push,problem};
-use Mgnc\Syntax\{Parent};
+use Mgnc\Syntax\{Parent,absentParent};
 use Mgnc\Forest\{SyntaxForest};
 use Mgnc\NodeStorage\{getNode};
 use Mgnc\Projection\{item};
@@ -18,7 +18,7 @@ use Mgnc\Tables\{replaceItem};
 use Mgnc\DiagnosticTypes\{display};
 public let finish:Function(State,SyntaxForest,Frame):Result<Evaluated,Diagnostic>=function(initial:State,tree:SyntaxForest,original:Frame):Result<Evaluated,Diagnostic>{
  var state:State=initial;var frame:Frame=original;let expression:Expression=frame->expression;let rule:Int=expression->rule;var environment:Environment=frame->environment;
- var structure:Structure=Structure::Unknown;var normal:Bool=true;var operation:String="";var binding:Parent=Parent::None;var integer:Int=0;var minimum:Bool=false;
+ var structure:Structure=Structure::Unknown;var normal:Bool=true;var operation:String="";var binding:Parent=absentParent;var integer:Int=0;var minimum:Bool=false;
  var children:List<Node>=List<Node>[];
  loop over(frame->children as id:Int){let child:Node=try lookup<Node>(state->nodes,id);branch when{rule!=ruleBlock=>{children=children->append(child);},else=>unit};normal=normal&&child->normal;};
  branch when{rule==ruleInteger=>{
@@ -47,7 +47,7 @@ public let finish:Function(State,SyntaxForest,Frame):Result<Evaluated,Diagnostic
   try expect(child,valueType);
   let label:Label=branch on expression->labels->at(0){Result<Label,IndexError>::Ok(value:Label)=>value,Result<Label,IndexError>::Err(error:IndexError)=>{return Result<Evaluated,Diagnostic>::Err(problem("internal",expression->span,"binding label invariant"));}};
   let id:Int=state->symbols->count;binding=Parent::Some(id);
-  state=withSymbols(state,push<Symbol>(state->symbols,Symbol{file:environment->file,name:label->name,valueType:valueType,mutable:rule==ruleVarBinding,functionOwner:environment->functionOwner,declaration:Parent::None,span:label->span}));
+  state=withSymbols(state,push<Symbol>(state->symbols,Symbol{file:environment->file,name:label->name,valueType:valueType,mutable:rule==ruleVarBinding,functionOwner:environment->functionOwner,declaration:absentParent,span:label->span}));
   environment=try introduce(environment,id,(try lookup<Symbol>(state->symbols,id))->name);structure=Structure::Known(0);operation="declare";
  },rule==ruleStatementAssign=>{
   let left:Node=try lookup<Node>(state->nodes,try item(frame->children,0));let right:Node=try lookup<Node>(state->nodes,try item(frame->children,1));

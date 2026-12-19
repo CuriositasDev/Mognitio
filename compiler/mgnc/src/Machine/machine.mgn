@@ -1,9 +1,19 @@
 namespace Mgnc\Machine;
-use Mgnc\Data\{Paged,push};
+use Mgnc\Data\{Paged,push,pageAt,Diagnostic,problem,Span};
 public type Record=product{kind:Int;bytes:List<Int>;value:Int;target:Int;};
 public type Code=product{records:Paged<Record>;nextLabel:Int;pending:List<Int>;};
 public type Label=product{id:Int;offset:Int;};
 public type Layout=product{entry:Int;epilogue:Int;blocks:Int;frame:Int;};
+// Walking the unbounded page list with an iterator would allocate a
+// temporary contiguous buffer for every verification and encoding pass.
+// Use the same two-level page index as individual record lookups instead.
+public let recordPage:Function(Code,Int):Result<List<Record>,Diagnostic>=function(code:Code,index:Int):Result<List<Record>,Diagnostic>{
+ branch when{index==code->records->pages->length()=>{return Result<List<Record>,Diagnostic>::Ok(code->records->tail);},else=>unit};
+ branch on pageAt<Record>(code->records,index){
+  Result<List<Record>,IndexError>::Ok(page:List<Record>)=>Result<List<Record>,Diagnostic>::Ok(page),
+  Result<List<Record>,IndexError>::Err(error:IndexError)=>Result<List<Record>,Diagnostic>::Err(problem("internal",Span{start:0,end:0,line:1,column:1},"invalid machine page")),
+ }
+};
 public let raw:Function(Code,List<Int>):Code=function(code:Code,bytes:List<Int>):Code{
  var pending:List<Int>=code->pending;
  branch when{pending->length()==0=>{pending=bytes;},else=>{
@@ -21,8 +31,17 @@ public let label:Function(Code,Int):Code=function(initial:Code,id:Int):Code{
  Code{records:push<Record>(code->records,Record{kind:1,bytes:List<Int>[],value:0,target:id}),
       nextLabel:code->nextLabel,pending:List<Int>[]}
 };
+// Runs of empty and full bitmap words share immutable records. Never
+// intern a pending opcode or a relocation along with its following field.
+let emptyWord:Record=Record{kind:4,bytes:List<Int>[],value:0,target:0};
+let fullWord:Record=Record{kind:4,bytes:List<Int>[],value:-1,target:0};
 public let field:Function(Code,Int,Int):Code=function(code:Code,kind:Int,value:Int):Code{
- Code{records:push<Record>(code->records,Record{kind:kind,bytes:code->pending,value:value,target:0}),
+ let item:Record=branch when{
+  kind==4&&value==0&&code->pending->length()==0=>emptyWord,
+  kind==4&&value== -1&&code->pending->length()==0=>fullWord,
+  else=>Record{kind:kind,bytes:code->pending,value:value,target:0}
+ };
+ Code{records:push<Record>(code->records,item),
       nextLabel:code->nextLabel,pending:List<Int>[]}
 };
 public let reference:Function(Code,Int,Int):Code=function(code:Code,kind:Int,target:Int):Code{

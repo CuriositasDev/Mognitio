@@ -1,7 +1,7 @@
 namespace Mgnc\WholeIntegerPoolMachine;
 use Mgnc\Data\{Diagnostic,Span,Paged,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
-use Mgnc\Machine\{Code,Record,flush};
+use Mgnc\Machine\{Code,Record,recordPage,flush};
 use Mgnc\WholeNativeData\{Native,Procedure};
 use Mgnc\WholeIntegerPool\{Constant,find};
 use Mgnc\WholeConcrete\{Instance};
@@ -22,7 +22,7 @@ public type Fragments=product{sites:Map;parts:Paged<Fragment>;};
 // ownership at its original later position in the full machine verification.
 public let indexLabels:Function(Code):Result<LabelIndex,Diagnostic>=function(code:Code):Result<LabelIndex,Diagnostic>{
  var labels:Map=create();var owned:Bool=true;var ordinal:Int=0;
- loop over(code->records->pages->append(code->records->tail) as page:List<Record>){loop over(page as record:Record){branch when{record->kind==1=>{let previous:Int=try get(labels,record->target);branch when{record->target>=code->nextLabel||previous>=0=>{owned=false;},else=>unit};labels=try put(labels,record->target,ordinal);},else=>unit};ordinal=ordinal+1;};};Result<LabelIndex,Diagnostic>::Ok(LabelIndex{labels:labels,owned:owned})
+ var machinePage0:Int=0;loop while(machinePage0<=code->records->pages->length()){let page:List<Record>=try recordPage(code,machinePage0);machinePage0=machinePage0+1;loop over(page as record:Record){branch when{record->kind==1=>{let previous:Int=try get(labels,record->target);branch when{record->target>=code->nextLabel||previous>=0=>{owned=false;},else=>unit};labels=try put(labels,record->target,ordinal);},else=>unit};ordinal=ordinal+1;};};Result<LabelIndex,Diagnostic>::Ok(LabelIndex{labels:labels,owned:owned})
 };
 public let fragment:Function(Code,Map,Int,Int,Span):Result<Fragment,Diagnostic>=function(code:Code,labels:Map,start:Int,end:Int,span:Span):Result<Fragment,Diagnostic>{
  var cursor:Int=try get(labels,start);let limit:Int=try get(labels,end);try require(cursor>=0&&limit>cursor,span,"machine source region");cursor=cursor+1;

@@ -1,6 +1,6 @@
 namespace Mgnc\WholeLiteral;
 use Mgnc\Data\{Diagnostic,Span};
-use Mgnc\WholeIR\{TextPart};
+use Mgnc\WholeIR\{TextPart,ScalarRange};
 use Mgnc\WholeUnicode\{number};
 use Mgnc\WholeChecks\{require};
 public type Encoded=product{bytes:List<Int>;scalars:Int;};
@@ -14,6 +14,11 @@ public let encode:Function(List<TextPart>,Span):Result<Encoded,Diagnostic>=funct
  var bytes:List<Int>=List<Int>[];var count:Int=0;var cache:List<Cached>=List<Cached>[];
  loop over(parts as part:TextPart){branch on part{
   TextPart::Scalar(value:Int)=>{bytes=try append(bytes,value,span);count=count+1;},
+  TextPart::Range(run:ScalarRange)=>{
+   let first:Int=run->first;let last:Int=run->last;
+   try require(first<last&&first>=0&&last<=1114111,span,"UTF-8 scalar range");
+   var scalarValue:Int=first;loop while(scalarValue<=last){bytes=try append(bytes,scalarValue,span);count=count+1;scalarValue=scalarValue+1;};
+  },
   TextPart::Text(text:String)=>{loop over(text->scalars() as scalar:String){
    var value:Int=-1;loop over(cache as cached:Cached){branch when{cached->scalar==scalar=>{value=cached->value;break;},else=>unit};};
    branch when{value<0=>{value=number(scalar);cache=cache->append(Cached{scalar:scalar,value:value});},else=>unit};

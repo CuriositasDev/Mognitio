@@ -4,7 +4,8 @@ use Mgnc\Syntax\{Parent};
 use Mgnc\TypeData\{Store,Structure,Argument,Obligation};
 use Mgnc\MathValue\{Integer};
 // A Unicode escape is already a scalar value; text runs retain decoded scalars.
-public type TextPart=sum{Text(String);Scalar(Int);};
+public type ScalarRange=product{first:Int;last:Int;};
+public type TextPart=sum{Text(String);Scalar(Int);Range(ScalarRange);};
 public type Origin=product{node:Int;file:Int;span:Span;};
 public type Slot=product{valueType:Int;kind:Int;symbol:Parent;};
 public type Operation=product{code:String;output:Parent;inputs:List<Int>;unavailable:List<Int>;symbol:Parent;target:Parent;arguments:List<Argument>;mapping:List<Int>;integer:Int;minimum:Bool;wide:List<Integer>;text:List<TextPart>;origin:Origin;};

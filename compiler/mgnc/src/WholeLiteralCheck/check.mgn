@@ -1,6 +1,6 @@
 namespace Mgnc\WholeLiteralCheck;
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup};
-use Mgnc\WholeIR\{TextPart};
+use Mgnc\WholeIR\{TextPart,ScalarRange};
 use Mgnc\WholeUnicode\{number};
 use Mgnc\WholeChecks\{require};
 type Cached=product{scalar:String;value:Int;};
@@ -20,6 +20,14 @@ public let verify:Function(List<TextPart>,List<Int>,Int,Span):Result<Unit,Diagno
  var index:Int=0;var cache:List<Cached>=List<Cached>[];
  loop over(parts as part:TextPart){branch on part{
   TextPart::Scalar(value:Int)=>{try require(index<decoded->count,span,"literal source scalar count");try require((try lookup<Int>(decoded,index))==value,span,"literal source scalar");index=index+1;},
+  TextPart::Range(run:ScalarRange)=>{
+   let first:Int=run->first;let last:Int=run->last;
+   try require(first<last&&first>=0&&last<=1114111,span,"literal source range");
+   var scalarValue:Int=first;loop while(scalarValue<=last){
+    try require(index<decoded->count,span,"literal source scalar count");try require((try lookup<Int>(decoded,index))==scalarValue,span,"literal source scalar");
+    index=index+1;scalarValue=scalarValue+1;
+   };
+  },
   TextPart::Text(text:String)=>{loop over(text->scalars() as scalar:String){
    var value:Int= -1;loop over(cache as cached:Cached){branch when{cached->scalar==scalar=>{value=cached->value;break;},else=>unit};};
    branch when{value<0=>{value=number(scalar);cache=cache->append(Cached{scalar:scalar,value:value});},else=>unit};

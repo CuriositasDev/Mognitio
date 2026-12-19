@@ -4,7 +4,7 @@ use Mgnc\Data\{Paged,empty,push,lookup,Diagnostic,Span,problem};
 use Mgnc\Tables\{replaceItem,atList};
 use Mgnc\Forest\{SyntaxForest};
 use Mgnc\ForestData\{ForestNode};
-use Mgnc\NodeStorage\{NodeStore,emptyNodes,addNode,getNode};
+use Mgnc\NodeStorage\{NodeStore,emptyNodes,addPruned,getNode};
 use Mgnc\Projection\{parts,item,text,failure};
 use Mgnc\BridgeShape\{Binding,runtimeName};
 use Mgnc\Grammar\{ruleBlock,ruleLetBinding,ruleVarBinding,ruleGenericApply};
@@ -74,12 +74,12 @@ public let prune:Function(SyntaxForest,Int,List<Int>):Result<SyntaxForest,Diagno
   var live:Bool=(node->left<0||left>=0)&&(node->right<0||right>=0);
   branch when{hasRejected&&(try mapGet(excluded,workId))==1=>{live=false;},else=>unit};
   var result:Int=alternative;
-  branch when{live=>{result=nodes->count;nodes=addNode(nodes,ForestNode{symbol:node->symbol,slot:node->slot,start:node->start,end:node->end,rule:node->rule,left:left,right:right,split:node->split,alternatives:alternative});},else=>unit};
+  branch when{live=>{result=nodes->count;nodes=addPruned(nodes,ForestNode{symbol:node->symbol,slot:node->slot,start:node->start,end:node->end,rule:node->rule,left:left,right:right,split:node->split,alternatives:alternative});},else=>unit};
   // Alternative records carry only a family (symbol -1000); promotion retains
   // the owning symbol/prefix span, rather than treating that record as a terminal.
   branch when{!live&&alternative>=0&&node->symbol!= -1000=>{
    let choice:ForestNode=try getNode(nodes,alternative);result=nodes->count;
-   nodes=addNode(nodes,ForestNode{symbol:node->symbol,slot:node->slot,start:node->start,end:node->end,rule:choice->rule,left:choice->left,right:choice->right,split:choice->split,alternatives:choice->alternatives});
+   nodes=addPruned(nodes,ForestNode{symbol:node->symbol,slot:node->slot,start:node->start,end:node->end,rule:choice->rule,left:choice->left,right:choice->right,split:choice->split,alternatives:choice->alternatives});
   },else=>unit};
   memo=try mapPut(memo,workId,result);active=workParent;
  };

@@ -4,7 +4,7 @@ use Std\Numeric\{Bits};
 use Std\Binary\{Bytes,bytesFromBits};
 use Mgnc\EncodeChunks\{Buffered,buffered,addBuffered as addChunk,pack as packChunk,finishBuffered as finishChunks};
 use Mgnc\Data\{Paged,empty,push,Diagnostic,problem,Span};
-use Mgnc\Machine\{Code,Record,Label,flush};
+use Mgnc\Machine\{Code,Record,recordPage,Label,flush};
 use Mgnc\IntMap\{Map,create,get,put};
 use Mgnc\Fields\{byte,i32,i64,u16,u32,u64,appendField};
 let locate:Function(Map,Int,Span):Result<Int,Diagnostic>=
@@ -26,7 +26,7 @@ public let encode:Function(Code):Result<Bytes,Diagnostic>=function(initial:Code)
  let code:Code=flush(initial);
  let span:Span=Span{start:0,end:0,line:1,column:1};
  var labels:Map=create();var length:Int=0;
- loop over(code->records->pages->append(code->records->tail) as page:List<Record>){
+ var machinePage0:Int=0;loop while(machinePage0<=code->records->pages->length()){let page:List<Record>=try recordPage(code,machinePage0);machinePage0=machinePage0+1;
   var recordCursor0:Int=0;loop while(recordCursor0<page->length()){let record:Record=try atList<Record>(page,recordCursor0);recordCursor0=recordCursor0+1;
    branch when{record->kind==1=>{
     branch when{record->target<0 || record->target>=code->nextLabel=>{
@@ -63,7 +63,7 @@ public let encode:Function(Code):Result<Bytes,Diagnostic>=function(initial:Code)
  // do not rebuild every byte as a second linked list before conversion.
  var chunks:Buffered=try addChunk(buffered(),bytesFromBits(result));
  var written:Int=120;var offset:Int=0;
- loop over(code->records->pages->append(code->records->tail) as page:List<Record>){
+ var machinePage1:Int=0;loop while(machinePage1<=code->records->pages->length()){let page:List<Record>=try recordPage(code,machinePage1);machinePage1=machinePage1+1;
   var recordCursor1:Int=0;loop while(recordCursor1<page->length()){let record:Record=try atList<Record>(page,recordCursor1);recordCursor1=recordCursor1+1;
    branch when{record->bytes->length()>0=>{chunks=try addChunk(chunks,try packChunk(record->bytes,span));written=written+record->bytes->length();},else=>unit};
    branch when{

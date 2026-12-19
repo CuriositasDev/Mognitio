@@ -40,6 +40,14 @@ def add_verifier_reference(project,reference):
   if module=='WholeHelperCheck':
    wrapper=wrapper.replace('use Mgnc\\WholeNativeData\\{Native};','use Mgnc\\WholeHelpers\\{Helper};')
    wrapper=wrapper.replace('Function(Native,Code)','Function(List<Helper>,Code)').replace('plan:Native','plan:List<Helper>')
+  if module in ('WholePathMachine','WholePubMachine','WholeContractMachine'):
+   # A caller-supplied index must agree with a standalone reconstruction,
+   # including diagnostic order and every byte of rejected relocations.
+   wrapper=wrapper.replace(r'use Mgnc\Machine\{Code};',r'use Mgnc\Machine\{Code};use Mgnc\IntMap\{Map};')
+   wrapper=wrapper.replace('{verify as current}', '{verify as current,indexed as indexedCurrent}')
+   signature='public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,code:Code)'
+   assert wrapper.count(signature)==1
+   wrapper+='public let indexed:Function(Native,Code,Map):Result<Unit,Diagnostic>=function(plan:Native,code:Code,labels:Map)'+wrapper.split(signature)[1].replace('current(plan,code)','indexedCurrent(plan,code,labels)')
   folder=project/'src'/('TestCompare'+module);folder.mkdir()
   (folder/'verify.mgn').write_text(wrapper)
  # Route nested verifier calls through comparators too, including contracts.

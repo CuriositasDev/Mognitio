@@ -15,6 +15,8 @@ public type Program = product {
 public type ParsedType = product { valueType: Int; next: Int; span: Span; pendingEqual: Bool; };
 public type ParsedExpression = product { nodes: Paged<Node>; root: Int; next: Int; };
 public type Parent = sum { None; Some(Int); };
+// The absent edge has no payload and can be shared across persistent graphs.
+public let absentParent:Parent=Parent::None;
 public type Frame = product {
     parent: Parent; mode: Int; start: Int; power: Int; first: Int; site: Int;
     children: List<Int>; text: String; annotation: Int; flag: Bool;

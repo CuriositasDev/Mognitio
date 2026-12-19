@@ -5,7 +5,7 @@ use Mgnc\SemanticValues\{State,Node,Symbol,FunctionInfo};
 use Mgnc\TypeData\{Type,Structure,Member};
 use Mgnc\TypeOps\{parentEqual,argumentsEqual};
 use Mgnc\VariantSupport\{variants,memberType,at as memberAt};
-use Mgnc\WholeIR\{Body,Slot,Operation,Terminator,Occurrence,TextPart};
+use Mgnc\WholeIR\{Body,Slot,Operation,Terminator,Occurrence,TextPart,ScalarRange};
 use Mgnc\WholeChecks\{require,integers,present,slotType,occurrence};
 use Mgnc\IntMap\{Map};
 use Mgnc\Tables\{atList};
@@ -17,7 +17,11 @@ public let textEqual:Function(List<TextPart>,List<TextPart>):Result<Bool,Diagnos
  var table:Paged<TextPart>=empty<TextPart>();loop over(right as value:TextPart){table=push<TextPart>(table,value);};
  var index:Int=0;
  loop over(left as item:TextPart){let other:TextPart=try lookup<TextPart>(table,index);
-  let same:Bool=branch on item{TextPart::Text(value:String)=>branch on other{TextPart::Text(actual:String)=>value==actual,TextPart::Scalar(actual:Int)=>false},TextPart::Scalar(value:Int)=>branch on other{TextPart::Text(actual:String)=>false,TextPart::Scalar(actual:Int)=>value==actual}};
+  let same:Bool=branch on item{
+   TextPart::Text(value:String)=>branch on other{TextPart::Text(actual:String)=>value==actual,TextPart::Scalar(actual:Int)=>false,TextPart::Range(rightRange:ScalarRange)=>false},
+   TextPart::Scalar(value:Int)=>branch on other{TextPart::Text(actual:String)=>false,TextPart::Scalar(actual:Int)=>value==actual,TextPart::Range(rightRange:ScalarRange)=>false},
+   TextPart::Range(leftRange:ScalarRange)=>branch on other{TextPart::Text(actual:String)=>false,TextPart::Scalar(actual:Int)=>false,TextPart::Range(rightRange:ScalarRange)=>leftRange->first==rightRange->first&&leftRange->last==rightRange->last}
+  };
   branch when{!same=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};index=index+1;
  };Result<Bool,Diagnostic>::Ok(true)
 };

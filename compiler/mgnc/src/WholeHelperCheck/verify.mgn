@@ -1,6 +1,6 @@
 namespace Mgnc\WholeHelperCheck;
 use Mgnc\Data\{Diagnostic,Span,lookup};
-use Mgnc\Machine\{Code,Record,flush};
+use Mgnc\Machine\{Code,Record,recordPage,flush};
 use Mgnc\WholeHelpers\{Helper,contains,verify as contracts};
 use Mgnc\WholeChecks\{require};
 use Mgnc\IntMap\{Map,create,get,put};
@@ -17,7 +17,7 @@ public let verify:Function(List<Helper>,Code):Result<Unit,Diagnostic>=function(e
  // any declared entry/root labels. The full machine oracle separately checks
  // every source/local label and reference.
  var queriedLabels:Map=create();loop over(entries as helper:Helper){queriedLabels=try put(queriedLabels,helper->id,1);loop over(helper->roots as root:Int){queriedLabels=try put(queriedLabels,root,1);};};
- index=0;loop over(code->records->pages->append(code->records->tail) as page:List<Record>){var recordCursor0:Int=0;loop while(recordCursor0<page->length()){let record:Record=try atList<Record>(page,recordCursor0);recordCursor0=recordCursor0+1;
+ index=0;var machinePage0:Int=0;loop while(machinePage0<=code->records->pages->length()){let page:List<Record>=try recordPage(code,machinePage0);machinePage0=machinePage0+1;var recordCursor0:Int=0;loop while(recordCursor0<page->length()){let record:Record=try atList<Record>(page,recordCursor0);recordCursor0=recordCursor0+1;
   branch when{record->kind==1&&(record->target<256||(try get(queriedLabels,record->target))>=0)=>{labels=try put(labels,record->target,index);},else=>unit};index=index+1;
  };};
  loop over(entries as helper:Helper){
@@ -59,7 +59,7 @@ public let verify:Function(List<Helper>,Code):Result<Unit,Diagnostic>=function(e
   },else=>unit};
  };
  var owner:Int= -1;
- loop over(code->records->pages->append(code->records->tail) as page:List<Record>){var recordCursor1:Int=0;loop while(recordCursor1<page->length()){let record:Record=try atList<Record>(page,recordCursor1);recordCursor1=recordCursor1+1;
+ var machinePage1:Int=0;loop while(machinePage1<=code->records->pages->length()){let page:List<Record>=try recordPage(code,machinePage1);machinePage1=machinePage1+1;var recordCursor1:Int=0;loop while(recordCursor1<page->length()){let record:Record=try atList<Record>(page,recordCursor1);recordCursor1=recordCursor1+1;
   branch when{record->kind==1=>{
    let found:Int=try get(helpers,record->target);
    branch when{found>=0=>{owner=found;},record->target<256=>{

@@ -394,3 +394,29 @@ failures with seven mutation controls. V180-arena-capacity.py retains its
 independent 512 MiB capacity boundary. Both consume actual emitted records
 from v180-fit-cursors.py. See the
 [allocation lifetime record](../../verification/v1.8.0-allocation-lifetime.md).
+
+## Compiler storage and integer root observations
+
+Run the following probes from the repository root with a native compiler
+and separate, unused output directories.
+
+```sh
+python3 -B tests/mgnc/generate_storage.py --check
+python3 -IB tests/mgnc/v200-pruned-storage.py --compiler "$SEED" --output "$OUT/pages"
+python3 -IB tests/mgnc/v200-literal-ranges.py --compiler "$SEED" --output "$OUT/ranges"
+python3 -IB tests/mgnc/v200-mask-records.py --compiler "$SEED" --output "$OUT/masks"
+python3 -IB tests/mgnc/v200-lifetime-reader.py --compiler "$CANDIDATE" --output "$OUT/roots"
+python3 -IB tests/mgnc/v170-lifetimes.py --compiler "$CANDIDATE" --output "$OUT/lifetimes"
+```
+
+The page probe checks packed field limits, plain fallback and persistent
+updates. The literal probe compares Unicode escape runs with independent
+UTF-8 encodings, including mixed text and invalid inputs. The mask probe
+checks complete and split words, exact extents, high bits, and rejection
+order when a relocation occurs after a malformed field. The root probe
+checks both descriptor layouts, malformed metadata, and live positive and
+negative large integers. Only declared integer positions can hold tagged
+immediates. Heap-backed integers contribute to the reachable size.
+
+These probes exercise correctness. For inherited measurements, pin the
+observer and producer of each case before executing the timed runs.

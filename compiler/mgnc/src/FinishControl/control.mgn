@@ -1,7 +1,7 @@
 namespace Mgnc\FinishControl;
 use Mgnc\Grammar\{ruleBranchOn,ruleBranchWhen,ruleLoopForever,ruleLoopOver,ruleLoopWhile,rulePanic,ruleStatementBreak,ruleStatementBreakValue,ruleStatementContinue,ruleStatementReturn,ruleUnaryTry};
 use Mgnc\Data\{Diagnostic,Span,lookup,problem};
-use Mgnc\Syntax\{Parent};
+use Mgnc\Syntax\{Parent,absentParent};
 use Mgnc\Expressions\{Expression};
 use Mgnc\SemanticValues\{State,Environment,Node,Loop,Frame,Evaluated};
 use Mgnc\TypeData\{Type,Structure,Member,Formed,Argument};
@@ -13,7 +13,7 @@ use Mgnc\GenericApplication\{structural};
 use Mgnc\Projection\{item};
 use Mgnc\Tables\{replaceItem};
 public let join:Function(List<Node>,Span):Result<Structure,Diagnostic>=function(arms:List<Node>,span:Span):Result<Structure,Diagnostic>{
- var normalType:Parent=Parent::None;var common:Structure=Structure::Unknown;var first:Bool=true;var same:Bool=true;
+ var normalType:Parent=absentParent;var common:Structure=Structure::Unknown;var first:Bool=true;var same:Bool=true;
  loop over(arms as arm:Node){
   branch when{first=>{common=arm->structure;first=false;},!structureEqual(common,arm->structure)=>{same=false;},else=>unit};
   branch when{arm->normal=>{
@@ -82,5 +82,5 @@ public let finish:Function(State,Frame):Result<Evaluated,Diagnostic>=function(in
   loop while(index<frame->children->length()){let arm:Node=try lookup<Node>(state->nodes,try item(frame->children,index));arms=arms->append(arm);normal=normal||arm->normal;index=index+1;};
   structure=try join(arms,expression->span);normal=normal&&target->normal;operation="on";
  },else=>{return Result<Evaluated,Diagnostic>::Err(problem("internal",expression->span,"unknown control production"));}};
- Result<Evaluated,Diagnostic>::Ok(Evaluated{state:state,value:makeNode(frame,structure,normal,operation,Parent::None,0,false),environment:environment})
+ Result<Evaluated,Diagnostic>::Ok(Evaluated{state:state,value:makeNode(frame,structure,normal,operation,absentParent,0,false),environment:environment})
 };

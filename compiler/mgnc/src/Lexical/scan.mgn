@@ -44,6 +44,8 @@ public type Scan=product{snapshot:Snapshot;issues:List<Diagnostic>;};
 public let scan:Function(String,Bool):Result<Scan,Diagnostic>=function(source:String,recover:Bool):Result<Scan,Diagnostic>{
  var issues:List<Diagnostic>=List<Diagnostic>[];
  var tokens:TokenStore=emptyTokens();
+ // Reuse a repeated scalar across chunk boundaries, including ASCII runs.
+ var previousScalar:String="";var previousWidth:Int=0;
  var cache:List<WidthEntry>=List<WidthEntry>[];
  // 0 normal, 1 identifier, 2 decimal, 3 comment, 4 pending operator,
  // 5 string, 6 escape, 7 unicode opening brace, 8 unicode digits.
@@ -54,9 +56,14 @@ public let scan:Function(String,Bool):Result<Scan,Diagnostic>=function(source:St
  var hexValue:Int=0;var hexCount:Int=0;
  loop over(try chunkSource(source) as chunk:String){
   loop over(chunk->scalars() as scalar:String){
-   var width:Int=0;
-   loop over(cache as cached:WidthEntry){branch when{cached->scalar==scalar=>{width=cached->width;break;},else=>unit};};
-   branch when{width==0=>{width=scalarWidth(scalar);branch when{width>1=>{cache=cache->append(WidthEntry{scalar:scalar,width:width});},else=>unit};},else=>unit};
+   var width:Int=previousWidth;
+   branch when{scalar!=previousScalar=>{
+    width=0;
+    branch when{cache->length()>0=>{loop over(cache as cached:WidthEntry){branch when{cached->scalar==scalar=>{width=cached->width;break;},else=>unit};};
+    },else=>unit};
+    branch when{width==0=>{width=scalarWidth(scalar);branch when{width>1=>{cache=cache->append(WidthEntry{scalar:scalar,width:width});},else=>unit};},else=>unit};
+    previousScalar=scalar;previousWidth=width;
+   },else=>unit};
    let hereStart:Int=offset;let hereLine:Int=line;let hereColumn:Int=column;let hereScalar:Int=scalarIndex;
    offset=offset+width;scalarIndex=scalarIndex+1;
    branch when{scalar==ascii13=>{line=line+1;column=1;},scalar==ascii10=>{branch when{!previousCR=>{line=line+1;},else=>unit};column=1;},else=>{column=column+1;}};

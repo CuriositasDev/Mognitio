@@ -2,6 +2,14 @@ namespace Mgnc\WholeX64;
 use Mgnc\Machine\{Code,raw,field,reference};
 // Registers use the architectural encoding: RAX=0, RCX=1, ..., R15=15.
 // Every memory operand has a checked signed 32-bit displacement at Encode.
+// Immutable prefixes for frame traffic and immediate operands. raw appends
+// to any pending bytes, preserving instruction order and relocation fields.
+let loadFrame0:List<Int>=List<Int>[72,139,133];
+let loadFrame1:List<Int>=List<Int>[72,139,141];
+let loadFrame2:List<Int>=List<Int>[72,139,149];
+let storeFrame0:List<Int>=List<Int>[72,137,133];
+let storeStack0:List<Int>=List<Int>[72,137,132,36];
+let moveImmediate0:List<Int>=List<Int>[72,184];
 let rex:Function(Code,Int,Int,Bool):Code=function(code:Code,reg:Int,base:Int,wide:Bool):Code{
  let prefix:Int=64+branch when{wide=>8,else=>0}+reg/8*4+base/8;
  Code{records:code->records,nextLabel:code->nextLabel,pending:code->pending->append(prefix)}
@@ -10,11 +18,27 @@ let memory:Function(Code,Int,Int,Int):Code=function(code:Code,reg:Int,base:Int,d
  var result:Code=raw(code,List<Int>[128+reg%8*8+base%8]);branch when{base%8==4=>{result=raw(result,List<Int>[36]);},else=>unit};field(result,3,displacement)
 };
 public let mov:Function(Code,Int,Int):Code=function(code:Code,destination:Int,source:Int):Code{raw(rex(code,source,destination,true),List<Int>[137,192+source%8*8+destination%8])};
-public let load:Function(Code,Int,Int,Int):Code=function(code:Code,destination:Int,base:Int,displacement:Int):Code{memory(raw(rex(code,destination,base,true),List<Int>[139]),destination,base,displacement)};
-public let store:Function(Code,Int,Int,Int):Code=function(code:Code,base:Int,displacement:Int,source:Int):Code{memory(raw(rex(code,source,base,true),List<Int>[137]),source,base,displacement)};
+public let load:Function(Code,Int,Int,Int):Code=function(code:Code,destination:Int,base:Int,displacement:Int):Code{
+ branch when{
+  base==5&&destination==0=>field(raw(code,loadFrame0),3,displacement),
+  base==5&&destination==1=>field(raw(code,loadFrame1),3,displacement),
+  base==5&&destination==2=>field(raw(code,loadFrame2),3,displacement),
+  else=>memory(raw(rex(code,destination,base,true),List<Int>[139]),destination,base,displacement)
+ }
+};
+public let store:Function(Code,Int,Int,Int):Code=function(code:Code,base:Int,displacement:Int,source:Int):Code{
+ branch when{
+  base==5&&source==0=>field(raw(code,storeFrame0),3,displacement),
+  base==4&&source==0=>field(raw(code,storeStack0),3,displacement),
+  else=>memory(raw(rex(code,source,base,true),List<Int>[137]),source,base,displacement)
+ }
+};
 public let address:Function(Code,Int,Int,Int):Code=function(code:Code,destination:Int,base:Int,displacement:Int):Code{memory(raw(rex(code,destination,base,true),List<Int>[141]),destination,base,displacement)};
-public let immediate:Function(Code,Int,Int):Code=function(code:Code,destination:Int,value:Int):Code{field(raw(rex(code,0,destination,true),List<Int>[184+destination%8]),4,value)};
-public let symbol:Function(Code,Int,Int):Code=function(code:Code,destination:Int,target:Int):Code{reference(raw(rex(code,0,destination,true),List<Int>[184+destination%8]),5,target)};
+let immediatePrefix:Function(Code,Int):Code=function(code:Code,destination:Int):Code{
+ branch when{destination==0=>raw(code,moveImmediate0),else=>raw(rex(code,0,destination,true),List<Int>[184+destination%8])}
+};
+public let immediate:Function(Code,Int,Int):Code=function(code:Code,destination:Int,value:Int):Code{field(immediatePrefix(code,destination),4,value)};
+public let symbol:Function(Code,Int,Int):Code=function(code:Code,destination:Int,target:Int):Code{reference(immediatePrefix(code,destination),5,target)};
 public let alu:Function(Code,Int,Int,Int):Code=function(code:Code,opcode:Int,destination:Int,source:Int):Code{raw(rex(code,source,destination,true),List<Int>[opcode,192+source%8*8+destination%8])};
 public let constant:Function(Code,Int,Int,Int):Code=function(code:Code,operation:Int,destination:Int,value:Int):Code{field(raw(rex(code,0,destination,true),List<Int>[129,192+operation*8+destination%8]),3,value)};
 public let shift:Function(Code,Int,Int,Int):Code=function(code:Code,operation:Int,destination:Int,count:Int):Code{raw(rex(code,0,destination,true),List<Int>[193,192+operation*8+destination%8,count])};

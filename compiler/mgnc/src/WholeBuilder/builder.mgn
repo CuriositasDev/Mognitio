@@ -1,6 +1,6 @@
 namespace Mgnc\WholeBuilder;
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup,problem};
-use Mgnc\Syntax\{Parent};
+use Mgnc\Syntax\{Parent,absentParent};
 use Mgnc\SemanticValues\{State,Node,Symbol,FunctionInfo};
 use Mgnc\TypeData\{Structure,Argument};
 use Mgnc\TypeOps\{parentEqual};
@@ -54,10 +54,10 @@ public let withTries:Function(Builder,List<TrySite>):Builder=function(current:Bu
 
 public let origin:Function(Int,Node):Origin=function(id:Int,node:Node):Origin{Origin{node:id,file:node->file,span:node->span}};
 public let term:Function(String,List<Int>,List<Int>,Origin):Terminator=function(code:String,inputs:List<Int>,targets:List<Int>,site:Origin):Terminator{
- Terminator{code:code,inputs:inputs,targets:targets,variants:List<Int>[],sumType:Parent::None,origin:site}
+ Terminator{code:code,inputs:inputs,targets:targets,variants:List<Int>[],sumType:absentParent,origin:site}
 };
 public let operation:Function(String,Parent,List<Int>,Origin):Operation=function(code:String,output:Parent,inputs:List<Int>,site:Origin):Operation{
- Operation{code:code,output:output,inputs:inputs,unavailable:List<Int>[],symbol:Parent::None,target:Parent::None,arguments:List<Argument>[],mapping:List<Int>[],integer:0,minimum:false,wide:List<Integer>[],text:List<TextPart>[],origin:site}
+ Operation{code:code,output:output,inputs:inputs,unavailable:List<Int>[],symbol:absentParent,target:absentParent,arguments:List<Argument>[],mapping:List<Int>[],integer:0,minimum:false,wide:List<Integer>[],text:List<TextPart>[],origin:site}
 };
 public let plan:Function(Builder,Int):Result<Plan,Diagnostic>=function(builder:Builder,node:Int):Result<Plan,Diagnostic>{
  lookup<Plan>(builder->plans,try get(builder->nodes,node))
@@ -86,7 +86,7 @@ public let symbolSlot:Function(Builder,Int,Int):Result<Builder,Diagnostic>=funct
 public let localSlot:Function(Builder,Parent):Result<Builder,Diagnostic>=function(builder:Builder,binding:Parent):Result<Builder,Diagnostic>{
  branch on binding{Parent::None=>Result<Builder,Diagnostic>::Ok(builder),Parent::Some(id:Int)=>{
   let symbol:Symbol=try lookup<Symbol>(builder->context->state->symbols,id);
-  branch when{parentEqual(symbol->functionOwner,builder->context->functionOwner)&&parentEqual(symbol->declaration,Parent::None)=>symbolSlot(builder,id,1),else=>Result<Builder,Diagnostic>::Ok(builder)}
+  branch when{parentEqual(symbol->functionOwner,builder->context->functionOwner)&&parentEqual(symbol->declaration,absentParent)=>symbolSlot(builder,id,1),else=>Result<Builder,Diagnostic>::Ok(builder)}
  }}
 };
 public let start:Function(State,Int,Parent,Int,Paged<List<Int>>):Result<Builder,Diagnostic>=function(state:State,root:Int,functionOwner:Parent,resultType:Int,capturesByFunction:Paged<List<Int>>):Result<Builder,Diagnostic>{
@@ -100,10 +100,10 @@ public let start:Function(State,Int,Parent,Int,Paged<List<Int>>):Result<Builder,
  loop while(index<work->count){
   let id:Int=try lookup<Int>(work,index);let node:Node=try lookup<Node>(state->nodes,id);let site:Origin=origin(id,node);
   branch when{(try get(builder->nodes,id))>=0||!parentEqual(node->functionOwner,functionOwner)=>{return Result<Builder,Diagnostic>::Err(problem("internal",node->span,"whole lowering: occurrence owner or duplicate"));},else=>unit};
-  var destination:Parent=Parent::None;
+  var destination:Parent=absentParent;
   branch when{node->normal=>{
    let valueType:Int=branch on node->structure{Structure::Known(value:Int)=>value,Structure::Unknown=>{return Result<Builder,Diagnostic>::Err(problem("internal",node->span,"whole lowering: normal Unknown"));}};
-   destination=Parent::Some(builder->slots->count);builder=withSlots(builder,push<Slot>(builder->slots,Slot{valueType:valueType,kind:0,symbol:Parent::None}));
+   destination=Parent::Some(builder->slots->count);builder=withSlots(builder,push<Slot>(builder->slots,Slot{valueType:valueType,kind:0,symbol:absentParent}));
   },else=>unit};
   builder=withNodes(builder,try put(builder->nodes,id,builder->plans->count));
   builder=withPlans(builder,push<Plan>(builder->plans,Plan{node:id,entry:builder->blockCount,exit:builder->blockCount+1,output:destination,continuation:-1}));

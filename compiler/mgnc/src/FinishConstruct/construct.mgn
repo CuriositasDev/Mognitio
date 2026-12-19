@@ -1,7 +1,7 @@
 namespace Mgnc\FinishConstruct;
 use Mgnc\Grammar\{ruleCall,ruleField,ruleList,ruleProduct,ruleScalarLiteral,ruleVariant,ruleVariantPayload};
 use Mgnc\Data\{Diagnostic,lookup,problem};
-use Mgnc\Syntax\{Parent};
+use Mgnc\Syntax\{Parent,absentParent};
 use Mgnc\Forest\{SyntaxForest};
 use Mgnc\Projection\{item};
 use Mgnc\Expressions\{Expression,Label};
@@ -91,7 +91,7 @@ public let finish:Function(State,SyntaxForest,Frame):Result<Evaluated,Diagnostic
     var index:Int=1;loop while(index<frame->children->length()){try expect(try lookup<Node>(state->nodes,try item(frame->children,index)),try memberType(callable->arguments,index-1,label->span));index=index+1;};
     valueType=try memberType(callable->arguments,callable->arguments->length()-1,label->span);frame=withMapping(frame,List<Int>[selected]);operation="field-call";
    },else=>{
-    let syntax:Parent=branch when{expression->annotations->length()>0=>Parent::Some(try item(expression->annotations,0)),else=>Parent::None};
+    let syntax:Parent=branch when{expression->annotations->length()>0=>Parent::Some(try item(expression->annotations,0)),else=>absentParent};
     let applied:Applied=try applyArguments(state->types,environment->file,tree,syntax,genericKinds(shape->kind,label->name),environment->templateOwner,environment->arguments,label->span);
     state=withTypes(state,applied->store,applied->obligations);frame=withArguments(frame,applied->arguments);
     let signature:Signature=try methodSignature(state->types,receiverType,label->name,applied->arguments,label->span);state=withTypes(state,signature->store,signature->obligations);
@@ -101,7 +101,7 @@ public let finish:Function(State,SyntaxForest,Frame):Result<Evaluated,Diagnostic
    }};
   }};
  }};
- let base:Node=makeNode(frame,Structure::Known(valueType),normal,operation,Parent::None,0,false);
+ let base:Node=makeNode(frame,Structure::Known(valueType),normal,operation,absentParent,0,false);
  let value:Node=Node{labels:base->labels,extent:base->extent,memberStart:memberStart,file:base->file,cursor:base->cursor,rule:base->rule,flag:base->flag,structure:base->structure,normal:base->normal,operation:base->operation,binding:base->binding,target:base->target,children:base->children,span:base->span,integer:base->integer,minimum:base->minimum,literal:literal,text:base->text,binder:base->binder,binders:base->binders,functionOwner:base->functionOwner,mapping:base->mapping,arguments:base->arguments};
  Result<Evaluated,Diagnostic>::Ok(Evaluated{state:state,value:value,environment:environment})
 };

@@ -420,3 +420,14 @@ immediates. Heap-backed integers contribute to the reachable size.
 
 These probes exercise correctness. For inherited measurements, pin the
 observer and producer of each case before executing the timed runs.
+
+To compare machine verifiers against the compiler source before the
+storage changes, set `PREVIOUS` to that revision's `compiler/mgnc` directory.
+The contract probe checks private ABI 3. The permutation probe rebuilds
+type buckets from the sign and decimal digits of integer arguments, then
+checks the identity of every interned type.
+
+```sh
+python3 -IB tests/mgnc/v170-runtime-label-oracles.py --seed "$SEED" \
+  --output "$OUT/verifiers" --compare-verifier-reference "$PREVIOUS"
+```

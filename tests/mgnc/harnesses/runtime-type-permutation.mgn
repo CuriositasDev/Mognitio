@@ -3,6 +3,8 @@ use Mgnc\Data\{Paged,Diagnostic,Span,empty,push,lookup};
 use Mgnc\Syntax\{Parent};
 use Mgnc\TypeData\{Store,Type,Member,Argument,ValueTerm,Formed};
 use Mgnc\TypeOps\{intern};
+use Mgnc\MathValue\{Integer};
+use Mgnc\TextUtil\{code};
 use Mgnc\WholeConcrete\{Plan,Instance,Key,Target};
 use Mgnc\WholeDispatchData\{Pair};
 use Mgnc\SemanticData\{Headers,Declaration,Evidence};
@@ -22,7 +24,11 @@ let typeHash:Function(Type):Int=function(shape:Type):Int{
    Argument::Type(id:Int)=>{value=(value*131+id%4093+1)%4093;},
    Argument::Value(term:ValueTerm)=>{
     value=(value*131+7)%4093;
-    branch on term->parameter{Parent::None=>{let reduced:Int=term->value%4093;value=(value*131+reduced+4093)%4093;},
+    branch on term->parameter{Parent::None=>{let number:Integer=term->mathematical;
+     let sign:Int=branch when{number->negative=>1,else=>0};
+     value=(value*131+sign)%4093;
+     value=(value*131+number->digits->length())%4093;
+     loop over(number->digits->scalars() as digit:String){value=(value*131+code(digit))%4093;};},
      Parent::Some(ordinal:Int)=>{value=(value*131+term->owner%4093+1)%4093;value=(value*131+ordinal%4093+1)%4093;}};
    }
   };

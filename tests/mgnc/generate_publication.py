@@ -31,6 +31,13 @@ def adapted(original):
     # Publish a fully copied leaf into its root slot. No allocation occurs in fill.
     store=a.index(['STORE-FRAME',-24,'RDX']);a.pop(store);at=a.index(['LOAD-FRAME','RAX',-24]);a.insert(at,['STORE-FRAME',-24,'RDX'])
     a=data['write'];assert a.count(['LOAD-WORD','RDX','RSI',32])==1 and a.count(['ADD-IMM','RSI',40])==1;a[:]=[['LOAD-WORD','RDX','RSI',24] if row==['LOAD-WORD','RDX','RSI',32] else ['ADD-IMM','RSI',32] if row==['ADD-IMM','RSI',40] else row for row in a]
+    # Keep sequential publication writes bounded. A single large write can
+    # back a sparsely executed image with large file pages and raise its RSS.
+    # Keep the requested count and the short-write check in the same loop.
+    limit=128*1024
+    for before in (['CMP-IMM','RDX',0x7ffff000],['IMM-RDX',0x7ffff000]):
+        assert a.count(before)==1, before
+        a[a.index(before)]=before[:-1]+[limit]
     init=[['LOAD-WORD','RAX','R15',168],['STORE-FRAME',-256,'RAX'],['IMM-RAX',-2],['STORE-FRAME',-248,'RAX'],['IMM-RAX',-1]]+[['STORE-FRAME',n,'RAX'] for n in [-240,-232,-176,-72]]+[['LEA-BASE','RAX','RBP',-256],['STORE-WORD','R15',168,'RAX'],['LOAD-FRAME','RDX',32],['LOAD-WORD','RAX','RDX',24],['CMP-IMM','RAX',0],['JZ','DATA-MODE'],['CMP-IMM','RAX',1],['JNZ','INTERNAL'],['IMM-RAX',511],['JMP','MODE-SET'],['LABEL','DATA-MODE'],['IMM-RAX',438],['LABEL','MODE-SET'],['STORE-FRAME',-120,'RAX']]
     footer=[]
     for label,kind in [('INVALID-PATH',0),('ALREADY-EXISTS',1),('EXHAUSTED',5),('ZERO-WRITE',6)]:footer +=[['LABEL',label],['IMM-RAX',kind],['STORE-FRAME',-72,'RAX'],['JMP','CLEANUP']]

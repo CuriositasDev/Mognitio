@@ -431,3 +431,22 @@ checks the identity of every interned type.
 python3 -IB tests/mgnc/v170-runtime-label-oracles.py --seed "$SEED" \
   --output "$OUT/verifiers" --compare-verifier-reference "$PREVIOUS"
 ```
+
+### Native publication write sizes
+
+The native publisher caps each write at 128 KiB. Large sequential writes can
+cause the filesystem to back a generated executable with large pages. A
+later run that only needs a fraction of the code can then map much more
+file data into its resident set. The cap applies to both publication modes.
+It preserves the byte sequence, permissions, partial-write and interruption
+handling, and the single atomic commit.
+
+```sh
+python3 -IB tests/mgnc/generate_publication.py --check
+python3 -IB tests/mgnc/v200-publication-chunks.py --compiler "$SEED" --out "$OUT/chunks"
+```
+
+Use a compiler built from these sources. The probe checks actual request
+lengths and buffer offsets, including a short write and an interruption
+on the second request. It also verifies cleanup on zero progress and
+a write error after one successful chunk.

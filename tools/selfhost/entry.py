@@ -79,5 +79,20 @@ def main(tool, argv):
         return 3
 
 
+def _run_cli(tool, argv):
+    status = exit_status(main(tool, argv))
+    if status == 0 and tool == "mognitio-lsp" and argv == ["--stdio"] and sys.flags.isolated:
+        # Only the isolated stdio launcher owns this interpreter. Server.run and
+        # the session stack have already reaped workers, joined readers, closed
+        # descriptors and removed both private trees. Keep all cleanup explicit
+        # there so a successful exit need not traverse the Python heap again.
+        import threading
+        if threading.active_count() == 1:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)
+    return status
+
+
 if __name__ == "__main__":
-    sys.exit(exit_status(main(sys.argv[1], sys.argv[2:])))
+    sys.exit(_run_cli(sys.argv[1], sys.argv[2:]))

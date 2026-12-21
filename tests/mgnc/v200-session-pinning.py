@@ -37,6 +37,42 @@ def query(root_fd, compiler, build, name, arguments):
 '''
 
 
+class LauncherTests(unittest.TestCase):
+    def test_only_clean_isolated_stdio_exit_can_skip_interpreter_teardown(self):
+        for tool, argv, status, isolated, threads in (
+                ("mgn", ["mcp", "app"], 0, True, 1),
+                ("mognitio-lsp", ["--version"], 0, True, 1),
+                ("mognitio-lsp", ["--stdio"], 3, True, 1),
+                ("mognitio-lsp", ["--stdio"], 0, False, 1),
+                ("mognitio-lsp", ["--stdio"], 0, True, 2)):
+            with self.subTest(tool=tool, argv=argv, status=status, isolated=isolated, threads=threads):
+                with (patch.object(entry, "main", return_value=status),
+                      patch.object(entry, "sys") as runtime,
+                      patch("threading.active_count", return_value=threads),
+                      patch.object(entry.os, "_exit") as stop):
+                    runtime.flags.isolated = isolated
+                    self.assertEqual(entry._run_cli(tool, argv), status)
+                    stop.assert_not_called()
+
+    def test_flush_both_streams_before_clean_exit(self):
+        events = []
+        with (patch.object(entry, "main", return_value=0),
+              patch.object(entry, "sys") as runtime,
+              patch("threading.active_count", return_value=1),
+              patch.object(entry.os, "_exit") as stop):
+            runtime.flags.isolated = True
+            runtime.stdout.flush.side_effect = lambda: events.append("stdout")
+            runtime.stderr.flush.side_effect = lambda: events.append("stderr")
+            stop.side_effect = lambda status: events.append(status)
+            entry._run_cli("mognitio-lsp", ["--stdio"])
+            self.assertEqual(events, ["stdout", "stderr", 0])
+            stop.reset_mock()
+            runtime.stdout.flush.side_effect = BrokenPipeError
+            with self.assertRaises(BrokenPipeError):
+                entry._run_cli("mognitio-lsp", ["--stdio"])
+            stop.assert_not_called()
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory(prefix="mgn-session-test-")
@@ -107,7 +143,8 @@ class SessionTests(unittest.TestCase):
 
     def start_recorded(self, tool):
         runner = self.base / "runner.py"
-        runner.write_text('import sys\nfrom pathlib import Path\n'
+        runner.write_text('import atexit, sys\nfrom pathlib import Path\n'
+                          f'atexit.register(Path({str(self.base / "finalized")!r}).touch)\n'
                           f'sys.path.insert(0, {str(ROOT)!r})\n'
                           'from tools.selfhost import entry\n'
                           f'entry.ROOT=Path({str(self.install)!r})\n'
@@ -115,9 +152,9 @@ class SessionTests(unittest.TestCase):
                           f'    Path({str(self.base / "session-path")!r}).write_text(str(root))\n'
                           f'    return {IDENTITY!r}\n'
                           'entry.payload_identity=record\n'
-                          'raise SystemExit(entry.main(sys.argv[1],sys.argv[2:]))\n')
+                          'raise SystemExit(entry._run_cli(sys.argv[1],sys.argv[2:]))\n')
         arguments = (["mcp", str(self.project / "mognitio.toml")] if tool == "mgn" else ["--stdio"])
-        process = subprocess.Popen([sys.executable, "-B", runner, tool, *arguments],
+        process = subprocess.Popen([sys.executable, "-I", "-B", runner, tool, *arguments],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    env=dict(os.environ, TMPDIR=str(self.base),
                                             MGN_SESSION_TEST_PID_FILE=str(self.base / "child.pid")))
@@ -161,6 +198,7 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(reply["result"]["isError"], reply)
         process.stdin.close()
         self.assertEqual(process.wait(timeout=10), 0, process.stderr.read())
+        self.assertTrue((self.base / "finalized").exists())
         self.assertFalse(session.parent.exists())
 
     def test_mcp_eof_reaps_active_worker_before_removing_copy(self):
@@ -210,6 +248,7 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(session.is_dir())
         process.stdin.close()
         self.assertEqual(process.wait(timeout=10), 1)
+        self.assertTrue((self.base / "finalized").exists())
         self.assertFalse(session.parent.exists())
         self.assertFalse(list(self.base.glob("mgn-lsp-jobs-*")))
 
@@ -240,6 +279,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(request({"id": 3, "method": "initialize"})["error"]["code"], -32600)
         request({"method": "exit"})
         self.assertEqual(process.wait(timeout=10), 0)
+        self.assertFalse((self.base / "finalized").exists())
+        self.assertEqual(process.stdout.read(), b"")
         self.assertTrue((self.install / "replacement").exists())
 
 

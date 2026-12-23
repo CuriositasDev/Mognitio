@@ -15,9 +15,9 @@ from tools.selfhost.payload import COMPILER, payload_identity
 
 
 @contextmanager
-def pinned_session(root, identity):
+def pinned_session(root, identity, *, directory=None):
     """Own a verified payload copy until every server worker has been reaped."""
-    with tempfile.TemporaryDirectory(prefix="mognitio-session-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="mognitio-session-", dir=directory) as tmp:
         session = Path(tmp) / "payload"
         shutil.copytree(root, session, symlinks=True)
         if payload_identity(session) != identity:
@@ -45,6 +45,18 @@ def pinned_session(root, identity):
             sys.path[:] = search
 
 
+def run_mcp(argv, identity):
+    from tools.selfhost.mcp_server import run_project
+
+    def serve(root_fd, scratch):
+        with pinned_session(ROOT, identity, directory=scratch) as session:
+            # Load the supervisor and its worker script from the pinned copy.
+            from tools.selfhost.mcp_server import Server
+            return Server(root_fd, session / COMPILER, identity, scratch=session.parent).run()
+
+    return run_project(argv, serve)
+
+
 def main(tool, argv):
     try:
         ident = payload_identity(ROOT)
@@ -53,10 +65,7 @@ def main(tool, argv):
             return 0
         if tool == "mgn":
             if argv[:1] == ["mcp"]:
-                with pinned_session(ROOT, ident) as session:
-                    from tools.selfhost.mcp_server import main as serve
-                    return serve(argv[1:], session / COMPILER, ident,
-                                 worker_script=session / "tools/selfhost/mcp_server.py")
+                return run_mcp(argv[1:], ident)
             return compile_command(ROOT / COMPILER, ident["build"], [os.fsencode(a) for a in argv])
         if tool != "mognitio-lsp" or argv != ["--stdio"]:
             print("usage: mognitio-lsp --stdio | --version", file=sys.stderr)

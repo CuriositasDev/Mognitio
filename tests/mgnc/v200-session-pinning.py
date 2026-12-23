@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.selfhost import entry
+from tools.selfhost import entry, mcp_server
+from tools.selfhost.mcp_query import capture
 
 IDENTITY = {"version": "2.0.0", "build": "session-test"}
 QUERY = '''from pathlib import Path
@@ -29,6 +30,7 @@ def query(root_fd, compiler, build, name, arguments):
         Path(os.environ["MGN_SESSION_TEST_PID_FILE"]).write_text(str(child.pid))
         time.sleep(60)
     root = Path(__file__).resolve().parents[2]
+    assert Path.cwd().parent == root.parent and Path.cwd() != root
     assert compiler == root / "runtime/compiler"
     assert compiler.read_text() == "original compiler"
     assert (root / "catalog/catalog.mgn").read_text() == "original catalog"
@@ -141,7 +143,7 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(session.parent.exists())
         self.assertIs(sys.modules["tools.selfhost.client"], previous)
 
-    def start_recorded(self, tool):
+    def start_recorded(self, tool, *, temp_env=None):
         runner = self.base / "runner.py"
         runner.write_text('import atexit, sys\nfrom pathlib import Path\n'
                           f'atexit.register(Path({str(self.base / "finalized")!r}).touch)\n'
@@ -154,10 +156,13 @@ class SessionTests(unittest.TestCase):
                           'entry.payload_identity=record\n'
                           'raise SystemExit(entry._run_cli(sys.argv[1],sys.argv[2:]))\n')
         arguments = (["mcp", str(self.project / "mognitio.toml")] if tool == "mgn" else ["--stdio"])
+        env = dict(os.environ, MGN_SESSION_TEST_PID_FILE=str(self.base / "child.pid"))
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            env.pop(key, None)
+        env.update(temp_env if temp_env is not None else {"TMPDIR": str(self.base)})
         process = subprocess.Popen([sys.executable, "-I", "-B", runner, tool, *arguments],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env=dict(os.environ, TMPDIR=str(self.base),
-                                            MGN_SESSION_TEST_PID_FILE=str(self.base / "child.pid")))
+                                   env=env)
         self.addCleanup(self.reap, process)
         return process
 
@@ -178,9 +183,8 @@ class SessionTests(unittest.TestCase):
         # The snapshot path is recorded by the test-only validator before serving.
         return Path((self.base / "session-path").read_text())
 
-    def test_mcp_queries_after_replacement_and_eof_cleanup(self):
-        # Record the verified copy without adding hooks to the production server.
-        process = self.start_recorded("mgn")
+    def start_mcp(self, **kwargs):
+        process = self.start_recorded("mgn", **kwargs)
         def request(value):
             process.stdin.write(json.dumps(value).encode() + b"\n")
             process.stdin.flush()
@@ -190,6 +194,64 @@ class SessionTests(unittest.TestCase):
                                            "params": {"protocolVersion": "2025-11-25"}}))
         process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         process.stdin.flush()
+        return process, request
+
+    def test_mcp_selects_scratch_before_copying(self):
+        inside = self.project / "scratch"
+        inside.mkdir()
+        alias = self.base / "alias"
+        alias.symlink_to(inside)
+        descriptor = os.open(self.project, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+        with patch.object(mcp_server, "SCRATCH_ROOTS", (alias, self.base)):
+            self.assertEqual(mcp_server.scratch_root(descriptor), self.base)
+        with (patch.object(entry, "payload_identity", return_value=IDENTITY),
+              patch.object(mcp_server, "SCRATCH_ROOTS", (self.project, alias)),
+              patch.object(entry.tempfile, "TemporaryDirectory") as allocate,
+              patch.object(mcp_server.sys, "stderr")):
+            self.assertEqual(entry.main("mgn", ["mcp", str(self.project / "mognitio.toml")]), 3)
+            allocate.assert_not_called()
+
+    def test_mcp_keeps_project_unchanged_while_serving_at_source_limit(self):
+        src = self.project / "src"
+        user = src / "mognitio-session-user"
+        user.mkdir(parents=True)
+        (user / "app.mgn").write_text("namespace App;")
+        for i in range(4095):
+            (src / f"part{i}.mgn").touch()
+        alias = self.base / "alias"
+        alias.symlink_to(src)
+        descriptor = os.open(self.project, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+
+        def snapshot():
+            # Even a short-lived tempfile probe changes the directory timestamp.
+            return ([p.stat().st_mtime_ns for p in (self.project, src, user)],
+                    capture(descriptor, IDENTITY["build"]))
+
+        before = snapshot()
+        self.assertEqual(len(before[1].files), 4097)  # Manifest and 4096 sources.
+        self.assertIn("src/mognitio-session-user/app.mgn", before[1].files)
+        for key, path in (("TMPDIR", self.project), ("TMPDIR", src), ("TEMP", user), ("TMP", alias)):
+            with self.subTest(key=key, path=path):
+                process, request = self.start_mcp(temp_env={key: str(path)})
+                session = self.session_path()
+                try:
+                    self.assertFalse(session.resolve().is_relative_to(self.project))
+                    self.assertEqual(snapshot(), before)
+                    reply = request({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                     "params": {"name": "diagnostic.list"}})
+                    self.assertFalse(reply["result"]["isError"], reply)
+                    self.assertEqual(snapshot(), before)
+                finally:
+                    process.stdin.close()
+                    self.assertEqual(process.wait(timeout=10), 0, process.stderr.read())
+                self.assertFalse(session.parent.exists())
+                self.assertEqual(snapshot(), before)
+
+    def test_mcp_queries_after_replacement_and_eof_cleanup(self):
+        # Record the verified copy without adding hooks to the production server.
+        process, request = self.start_mcp()
         session = self.session_path()
         self.replace_install()
         for rid in (2, 3):

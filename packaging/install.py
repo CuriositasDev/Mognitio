@@ -68,12 +68,24 @@ def version_tuple(value):
         raise ValueError("Expected a formal version or numbered 2.0.0 release candidate")
     return (*map(int, match.group(1, 2, 3)), 0 if match[4] else 1, int(match[4] or 0))
 
-def verify_payload(payload):
+def verify_payload(payload, *, reference=None):
+    if payload.is_symlink():
+        raise ValueError("Payload directory is a symlink")
     manifest = load(payload / "payload.json")
+    if reference is not None and manifest != reference:
+        raise ValueError("Installed payload manifest differs from the bundle")
     expected = manifest["files"]
-    actual = {str(p.relative_to(payload)) for p in payload.rglob("*") if p.is_file()}
-    if actual != set(expected) | {"payload.json"}:
-        raise ValueError("Unexpected or missing payload file")
+    members = set(expected) | {"payload.json"}
+    native = manifest["identity"].get("schema") == 2
+    if native:
+        # Match the native launcher's closure, including empty directories and
+        # broken links. Check it before running the installed version probe.
+        members.update(str(p) for name in expected for p in Path(name).parents if p != Path("."))
+        if (payload / "payload.json").stat().st_mode & 0o7777 != 0o644:
+            raise ValueError("Invalid native payload manifest mode")
+    actual = {str(p.relative_to(payload)) for p in payload.rglob("*") if native or p.is_file()}
+    if actual != members:
+        raise ValueError("Unexpected or missing payload entry")
     for name, item in expected.items():
         path = member(payload, name)
         if path.is_symlink() or not path.is_file() or sha(path) != item["sha256"] or path.stat().st_size != item["size"]:
@@ -95,7 +107,7 @@ def verify_payload(payload):
     if "-rc." in identity["version"]:
         if identity["inputs"].get("mode") != "rc" or identity["inputs"].get("dirty") is not False:
             raise ValueError("Invalid release candidate identity")
-    if identity.get("schema") == 2:
+    if native:
         for name, item in expected.items():
             if item.get("mode") != (payload / name).stat().st_mode & 0o7777:
                 raise ValueError("Native payload permission mismatch: " + name)
@@ -105,11 +117,11 @@ def verify_payload(payload):
     return identity
 
 def switch(current, target):
-    temporary = current.with_name("current.next")
-    if temporary.exists() or temporary.is_symlink():
-        temporary.unlink()
-    temporary.symlink_to(target)
-    temporary.replace(current)
+    # Keep the rename atomic without claiming a fixed name in the user prefix.
+    with tempfile.TemporaryDirectory(prefix=".switch-", dir=current.parent) as directory:
+        temporary = Path(directory) / "current"
+        temporary.symlink_to(target)
+        temporary.replace(current)
 
 def file_record(data, mode):
     return {"kind": "file", "digest": hashlib.sha256(data).hexdigest(), "mode": mode}
@@ -274,26 +286,35 @@ def run(args):
         assert identity is not None
         if state and version_tuple(identity["version"]) < version_tuple(state["version"]):
             raise ValueError("Downgrades are not supported")
+        destinations = ["bin/mgn", "bin/mognitio-lsp", "lib/mognitio/current",
+                        "lib/mognitio/uninstall.sh", "lib/mognitio/install.py"]
+        target = "versions/" + identity["build"]
+        destination = member(management, target)
+        manifest = load(bundle / "payload/payload.json")
         if state and identity["version"] == state["version"]:
             if identity["build"] != state["build"]:
                 raise ValueError("The same version has different build contents")
-            for name, value in state["files"].items():
+            owned = state["files"]
+            required_names = set(destinations)
+            required_names.update(f"lib/mognitio/{target}/{name}" for name in (*manifest["files"], "payload.json"))
+            if (not required_names.issubset(owned)
+                    or owned["lib/mognitio/current"] != {"kind": "link", "target": target}):
+                raise ValueError("Invalid ownership record for the selected version")
+            for name, value in owned.items():
                 if not matches(member(prefix, name), value):
                     raise ValueError("Owned contents changed: " + name)
+            if verify_payload(destination, reference=manifest) != identity:
+                raise ValueError("Installed payload differs from the bundle")
             print("The same verified version is already installed.")
             return 0
-        destinations = ["bin/mgn", "bin/mognitio-lsp", "lib/mognitio/current",
-                        "lib/mognitio/uninstall.sh", "lib/mognitio/install.py"]
         for name in destinations:
-            target = member(prefix, name)
-            if target.exists() or target.is_symlink():
-                if not state or name not in state["files"] or not matches(target, state["files"][name]):
+            path = member(prefix, name)
+            if path.exists() or path.is_symlink():
+                if not state or name not in state["files"] or not matches(path, state["files"][name]):
                     raise ValueError("Installation path conflict: " + name)
-        versions = management / "versions"
-        versions.mkdir(exist_ok=True)
-        destination = versions / identity["build"]
-        if destination.exists():
-            if verify_payload(destination) != identity:
+        destination.parent.mkdir(exist_ok=True)
+        if destination.exists() or destination.is_symlink():
+            if verify_payload(destination, reference=manifest) != identity:
                 raise ValueError("Immutable payload path conflict")
         else:
             with tempfile.TemporaryDirectory(prefix=".staging-", dir=management) as temp:
@@ -321,7 +342,6 @@ def run(args):
         owned = dict(state["files"]) if state else {}
         current = management / "current"
         old = os.readlink(current) if current.is_symlink() else None
-        target = "versions/" + identity["build"]
         journal = {"phase": "prepared", "old": old, "new": target, "state": None, "previous": previous,
                    "installed": {name: file_record(data, mode) for name, (data, mode) in entries.items()}}
         write_json(management / "journal.json", journal)
@@ -337,12 +357,9 @@ def run(args):
         for name in destinations:
             if name != "lib/mognitio/current":
                 owned[name] = record(member(prefix, name))
-        target = "versions/" + identity["build"]
         owned["lib/mognitio/current"] = {"kind": "link", "target": target}
         new = {"schema": 1, "prefix": str(prefix), "version": identity["version"],
                "build": identity["build"], "files": owned}
-        current = management / "current"
-        old = os.readlink(current) if current.is_symlink() else None
         journal["state"] = new
         write_json(management / "journal.json", journal)
         fault("entries")

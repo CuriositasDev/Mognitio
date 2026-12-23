@@ -121,14 +121,39 @@ exposed under PREFIX/bin, which the installer prints for PATH setup.
 
 The installer locks the prefix, validates payload and ownership, stages an
 immutable generation, and atomically switches the active generation. Interrupted
-operations are recovered on the next invocation. Repeating the same verified
-version is a no-op; downgrades and a different build of the same version are
-rejected. Previous generations are retained for existing processes.
+operations are recovered on the next invocation. Retry with the same verified
+installer. If it reports a conflict or cannot identify the interrupted work,
+it keeps the journal and exits with status 2. Use the original installer for
+journals from older versions. Leave temporary directories and links in place.
+Repeating the same verified version is a no-op. Downgrades and a different build
+of the same version are rejected. Previous generations remain available to
+existing processes.
 
-Use the printed PREFIX/lib/mognitio/uninstall.sh command even after removing the
-downloaded archive. Only unchanged recorded files are removed. Modified files
-and unrelated user data are retained; partial removal returns status 2.
-Do not manually replace managed files or ownership metadata.
+Use the printed `PREFIX/lib/mognitio/uninstall.sh` command even after removing
+the downloaded archive. Uninstall checks the inventory and recorded directories
+before removing files. It stops on incomplete records or changed contents and
+leaves unrelated data in place. After an interruption, rerun the command to
+finish removing the remaining files. If the uninstall command itself is
+gone, run `sh install.sh --prefix PATH --uninstall` from the verified bundle
+with the original prefix. Do not edit the ownership records.
+
+### Returning to 1.9.0 after uninstall
+
+When you upgrade from 1.9.0 and then uninstall 2.0.0, the uninstaller prints
+the old generation directory it retained. The 1.9.0 installer recorded only
+files, so 2.0.0 leaves those directories in place. Reinstalling 1.9.0 under
+the same prefix can then fail with `Expected regular metadata`.
+
+Choose an unused prefix. From the externally verified 1.9.0 bundle, run
+`sh install.sh --prefix "$HOME/.local/mognitio-1.9.0"` and add its printed
+`bin` directory to the front of PATH.
+
+If you need the original prefix, first close all clients and confirm that
+uninstall completed successfully. Inspect the exact old generation directory
+printed by the uninstaller, including hidden entries. Only if it contains
+nothing except empty directories and no links, move that tree aside to an
+unused location and retry 1.9.0 with the original prefix. Otherwise leave it
+intact and use a fresh prefix.
 
 ## APT staging
 

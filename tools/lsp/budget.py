@@ -1,9 +1,28 @@
-"""Owned session memory accounting, with an optional delegated cgroup."""
+"""Session storage and memory accounting for language services."""
 import os
 from pathlib import Path
 import secrets
 
 LIMIT = 1024 ** 3
+SCRATCH_ROOTS = (Path("/tmp"), Path("/var/tmp"))
+
+
+def scratch_root(project):
+    # tempfile's default search writes probe files, including in TMPDIR and
+    # the current directory. Only consider explicit locations outside the
+    # selected project, including when it is /tmp itself.
+    for candidate in SCRATCH_ROOTS:
+        try:
+            path = candidate.resolve(strict=True)
+            if project is not None and any(os.path.samestat(project, p.stat()) for p in (path, *path.parents)):
+                continue
+            if path.is_dir() and os.access(path, os.W_OK | os.X_OK):
+                return path
+        except OSError:
+            continue
+    raise ValueError("No temporary directory outside the project")
+
+
 class MemoryBudget:
     def __init__(self):
         self.group = None

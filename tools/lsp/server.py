@@ -72,6 +72,9 @@ class Server:
     def log(self, message):
         print("mognitio-lsp: " + message, file=sys.stderr, flush=True)
 
+    def prepare_workspace(self, root):
+        """Allocate workspace-dependent resources after validating initialize."""
+
     def initialize(self, id, params):
         if self.state != "created":
             self.error(id, -32600, "Already initialized")
@@ -135,8 +138,16 @@ class Server:
                 if parent_fd is not None:
                     os.close(parent_fd)
                 raise InputError("Cannot establish parent monitoring") from error
-        self.mapping, self.modifier_mapping = mapping, modifier_mapping
         self.parent_fd = parent_fd
+        try:
+            self.prepare_workspace(root)
+        except BaseException:
+            if parent_fd is not None:
+                self.selector.unregister(parent_fd)
+                os.close(parent_fd)
+                self.parent_fd = None
+            raise
+        self.mapping, self.modifier_mapping = mapping, modifier_mapping
         self.refresh = refresh
         self.root, self.state = root, "initializing"
         self.response(id, {

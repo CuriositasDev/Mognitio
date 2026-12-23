@@ -2,6 +2,7 @@
 from contextlib import ExitStack, contextmanager
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 import subprocess
@@ -15,11 +16,17 @@ from tools.selfhost.payload import COMPILER, payload_identity
 
 
 @contextmanager
-def pinned_session(root, identity, *, directory=None):
+def pinned_session(root, identity, *, directory=None, files=None):
     """Own a verified payload copy until every server worker has been reaped."""
     with tempfile.TemporaryDirectory(prefix="mognitio-session-", dir=directory) as tmp:
         session = Path(tmp) / "payload"
-        shutil.copytree(root, session, symlinks=True)
+        if files is None:
+            shutil.copytree(root, session, symlinks=True)
+        else:
+            for name, fd in files.items():
+                path = session / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(f"/proc/self/fd/{fd}", path)
         if payload_identity(session) != identity:
             raise ValueError("Payload generation changed during session setup")
         # Both servers perform lazy imports. Resolve every helper from the copy,
@@ -57,6 +64,36 @@ def run_mcp(argv, identity):
     return run_project(argv, serve)
 
 
+def run_lsp(identity):
+    # The coordinator imports its protocol code at startup. Hold the verified
+    # generation open across updates until initialize supplies the workspace.
+    from tools.selfhost.language_server import NativeServer
+    from framing import FrameError
+
+    with ExitStack() as handles, ExitStack() as lease:
+        files = {}
+        for path in ROOT.rglob("*"):
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError("Unexpected LSP payload member")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            handles.callback(os.close, fd)
+            files[path.relative_to(ROOT)] = fd
+
+        def open_session(directory):
+            session = lease.enter_context(pinned_session(ROOT, identity, directory=directory, files=files))
+            handles.close()
+            return session, session / COMPILER
+
+        try:
+            return NativeServer(None, identity, None, lease.close, open_session=open_session).run()
+        except FrameError as error:
+            print("mognitio-lsp: " + str(error), file=sys.stderr)
+            return 3
+
+
 def main(tool, argv):
     try:
         ident = payload_identity(ROOT)
@@ -72,15 +109,7 @@ def main(tool, argv):
             return 2
         if os.getpgrp() != os.getpid():
             os.setsid()
-        with ExitStack() as lease:
-            session = lease.enter_context(pinned_session(ROOT, ident))
-            from tools.selfhost.language_server import NativeServer
-            from framing import FrameError
-            try:
-                return NativeServer(session, ident, session / COMPILER, lease.close).run()
-            except FrameError as error:
-                print("mognitio-lsp: " + str(error), file=sys.stderr)
-                return 3
+        return run_lsp(ident)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, WorkerError, subprocess.SubprocessError) as error:
         if tool == "mgn":
             return report(3, str(error))

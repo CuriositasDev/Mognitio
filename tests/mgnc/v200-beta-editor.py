@@ -4,11 +4,13 @@ import argparse
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import select
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("alpha_commands", HERE / "v200-alpha-commands.py")
@@ -94,7 +96,13 @@ def parity(payload, root, manifest, dependency, saved, version):
     cli = payload / "bin/mgn"
     command = [cli, "build", manifest, "-o", root / "program"]
     assert commands.invoke(command) == (0, b"", b"")
-    peer = protocol.Peer(root=root, capabilities=CAPS)
+    # A client may point its temporary directory inside the source tree.
+    # Check the live project while both services are running.
+    src = root / "src"
+    source_paths = set(src.rglob("*"))
+    env = {"TMPDIR": str(src)} if version == "2.0.0" else {}
+    with patch.dict(os.environ, env):
+        peer = protocol.Peer(root=root, capabilities=CAPS)
     mcp = subprocess.Popen([cli, "mcp", manifest], cwd="/", stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
@@ -115,6 +123,7 @@ def parity(payload, root, manifest, dependency, saved, version):
         mcp_call(mcp, "notifications/initialized", {})
         peer.open(dependency.as_uri(), saved)
         assert findings(1) == []
+        assert set(src.rglob("*")) == source_paths
         before = diagnostics(2)
         assert before["complete"] and not before["data"]["diagnostics"]
         bad = saved.replace("18446744073709551616", "false")

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.lsp import budget
 from tools.selfhost import entry, mcp_server
 from tools.selfhost.mcp_query import capture
 
@@ -201,12 +202,10 @@ class SessionTests(unittest.TestCase):
         inside.mkdir()
         alias = self.base / "alias"
         alias.symlink_to(inside)
-        descriptor = os.open(self.project, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, descriptor)
-        with patch.object(mcp_server, "SCRATCH_ROOTS", (alias, self.base)):
-            self.assertEqual(mcp_server.scratch_root(descriptor), self.base)
+        with patch.object(budget, "SCRATCH_ROOTS", (alias, self.base)):
+            self.assertEqual(budget.scratch_root(self.project.stat()), self.base)
         with (patch.object(entry, "payload_identity", return_value=IDENTITY),
-              patch.object(mcp_server, "SCRATCH_ROOTS", (self.project, alias)),
+              patch.object(budget, "SCRATCH_ROOTS", (self.project, alias)),
               patch.object(entry.tempfile, "TemporaryDirectory") as allocate,
               patch.object(mcp_server.sys, "stderr")):
             self.assertEqual(entry.main("mgn", ["mcp", str(self.project / "mognitio.toml")]), 3)
@@ -285,8 +284,9 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(Path(f"/proc/{descendant}").exists())
         self.assertFalse(session.parent.exists())
 
-    def start_lsp(self):
-        process = self.start_recorded("mognitio-lsp")
+    def start_lsp(self, *, process=None, root=None, temp_env=None):
+        if process is None:
+            process = self.start_recorded("mognitio-lsp", temp_env=temp_env)
 
         def request(value):
             wire = json.dumps({"jsonrpc": "2.0", **value}).encode()
@@ -299,9 +299,79 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(process.stdout.readline(), b"\r\n")
             return json.loads(process.stdout.read(length))
 
-        reply = request({"id": 1, "method": "initialize", "params": {}})
+        params = {"rootUri": root.as_uri()} if root is not None else {}
+        reply = request({"id": 1, "method": "initialize", "params": params})
         self.assertEqual(reply["result"]["serverInfo"]["version"], "2.0.0")
         return process, request
+
+    def test_lsp_pins_before_initialize_but_allocates_outside_the_negotiated_root(self):
+        src = self.project / "src"
+        src.mkdir()
+        alias = self.base / "temp-alias"
+        alias.symlink_to(src)
+        stamp = src.stat().st_mtime_ns
+        process = self.start_recorded("mognitio-lsp", temp_env={"TMP": str(alias)})
+        self.assertTrue(select.select([process.stderr], [], [], 10)[0])
+        self.assertIn(b"Memory enforcement", process.stderr.readline())
+        self.replace_install()
+        process, request = self.start_lsp(process=process, root=self.project)
+        session = self.session_path()
+        try:
+            self.assertEqual((session / "runtime/compiler").read_text(), "original compiler")
+            self.assertFalse(session.resolve().is_relative_to(self.project))
+            self.assertEqual(src.stat().st_mtime_ns, stamp)
+        finally:
+            process.stdin.close()
+            self.assertEqual(process.wait(timeout=10), 1)
+        self.assertFalse(session.parent.exists())
+
+    def test_lsp_and_mcp_share_a_project_at_the_source_limit(self):
+        src = self.project / "src"
+        src.mkdir()
+        for i in range(4096):
+            (src / f"part{i}.mgn").touch()
+        marker = self.base / "child.pid"
+        (self.install / "tools/selfhost/analysis.py").write_text(
+            "import os, time\nfrom pathlib import Path\n"
+            "assert all(os.environ[k] == os.getcwd() for k in ('TMPDIR', 'TEMP', 'TMP'))\n"
+            "Path(os.environ['MGN_SESSION_TEST_PID_FILE']).write_text(os.getcwd())\n"
+            "time.sleep(60)\n")
+        descriptor = os.open(self.project, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+        before = capture(descriptor, IDENTITY["build"])
+        times = [p.stat().st_mtime_ns for p in (self.project, src)]
+        mcp, call = self.start_mcp()
+        try:
+            lsp, request = self.start_lsp(root=self.project, temp_env={"TMPDIR": str(src)})
+            session = self.session_path()
+            try:
+                self.assertEqual(capture(descriptor, IDENTITY["build"]), before)
+                request({"method": "initialized"})
+                for _ in range(500):
+                    if marker.exists() and marker.stat().st_size:
+                        break
+                    time.sleep(0.01)
+                job = Path(marker.read_text())
+                self.assertTrue(job.is_dir())
+                self.assertFalse(job.resolve().is_relative_to(self.project))
+                self.assertFalse(session.resolve().is_relative_to(self.project))
+                reply = call({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                              "params": {"name": "diagnostic.list"}})
+                self.assertFalse(reply["result"]["isError"], reply)
+                self.assertEqual(capture(descriptor, IDENTITY["build"]), before)
+                self.assertEqual([p.stat().st_mtime_ns for p in (self.project, src)], times)
+                self.assertIsNone(request({"id": 2, "method": "shutdown"})["result"])
+                self.assertFalse(job.exists())
+                self.assertFalse(session.parent.exists())
+                request({"method": "exit"})
+                self.assertEqual(lsp.wait(timeout=10), 0)
+            finally:
+                lsp.stdin.close()
+                lsp.wait(timeout=10)
+            self.assertEqual(capture(descriptor, IDENTITY["build"]), before)
+        finally:
+            mcp.stdin.close()
+            self.assertEqual(mcp.wait(timeout=10), 0)
 
     def test_lsp_initializes_after_replacement_and_eof_cleanup(self):
         process, request = self.start_lsp()
@@ -312,7 +382,6 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(process.wait(timeout=10), 1)
         self.assertTrue((self.base / "finalized").exists())
         self.assertFalse(session.parent.exists())
-        self.assertFalse(list(self.base.glob("mgn-lsp-jobs-*")))
 
     def test_lsp_releases_copy_and_worker_before_shutdown_reply(self):
         # Some clients kill the process group immediately after sending exit.
@@ -332,11 +401,10 @@ class SessionTests(unittest.TestCase):
         worker = Path("/proc") / str(int(marker.read_text()))
         self.assertTrue(worker.is_dir())
         self.assertTrue(session.is_dir())
-        self.assertTrue(list(self.base.glob("mgn-lsp-jobs-*")))
+        self.assertTrue(list(session.parent.glob("mgn-lsp-jobs-*")))
         self.assertIsNone(request({"id": 2, "method": "shutdown"})["result"])
         self.assertIsNone(process.poll())
         self.assertFalse(worker.exists())
-        self.assertFalse(list(self.base.glob("mgn-lsp-jobs-*")))
         self.assertFalse(session.parent.exists())
         self.assertEqual(request({"id": 3, "method": "initialize"})["error"]["code"], -32600)
         request({"method": "exit"})

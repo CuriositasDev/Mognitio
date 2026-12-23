@@ -19,7 +19,6 @@ RESPONSE_LIMIT = 4 * 1024 * 1024
 ITEM_LIMIT = 2000
 QUERY_SECONDS = 10.0
 MEMORY_LIMIT = 1024 * 1024 * 1024
-SCRATCH_ROOTS = (Path("/tmp"), Path("/var/tmp"))
 ERROR_MESSAGES = {
     "invalid_argument": "Invalid tool arguments.",
     "out_of_scope": "Path is outside the project source set.",
@@ -245,23 +244,6 @@ def open_project(argv):
     except BaseException:
         os.close(descriptor)
         raise
-
-
-def scratch_root(root_fd):
-    # tempfile's default search writes probe files, including in TMPDIR and
-    # the current directory. Only consider explicit locations outside the
-    # project we actually opened, including when it is /tmp itself.
-    project = os.fstat(root_fd)
-    for candidate in SCRATCH_ROOTS:
-        try:
-            path = candidate.resolve(strict=True)
-            if any(os.path.samestat(project, p.stat()) for p in (path, *path.parents)):
-                continue
-            if path.is_dir() and os.access(path, os.W_OK | os.X_OK):
-                return path
-        except OSError:
-            continue
-    raise ValueError("No temporary directory outside the project")
 
 
 def kill_worker(worker):
@@ -529,7 +511,8 @@ def run_project(argv, serve):
         print("mgn mcp: expected one readable regular mognitio.toml manifest", file=sys.stderr)
         return 2
     try:
-        return serve(root_fd, scratch_root(root_fd))
+        from tools.lsp.budget import scratch_root
+        return serve(root_fd, scratch_root(os.fstat(root_fd)))
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         print("mgn mcp: unrecoverable protocol supervisor failure", file=sys.stderr)
         return 3

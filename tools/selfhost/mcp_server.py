@@ -19,6 +19,7 @@ RESPONSE_LIMIT = 4 * 1024 * 1024
 ITEM_LIMIT = 2000
 QUERY_SECONDS = 10.0
 MEMORY_LIMIT = 1024 * 1024 * 1024
+SCRATCH_ROOTS = (Path("/tmp"), Path("/var/tmp"))
 ERROR_MESSAGES = {
     "invalid_argument": "Invalid tool arguments.",
     "out_of_scope": "Path is outside the project source set.",
@@ -246,6 +247,23 @@ def open_project(argv):
         raise
 
 
+def scratch_root(root_fd):
+    # tempfile's default search writes probe files, including in TMPDIR and
+    # the current directory. Only consider explicit locations outside the
+    # project we actually opened, including when it is /tmp itself.
+    project = os.fstat(root_fd)
+    for candidate in SCRATCH_ROOTS:
+        try:
+            path = candidate.resolve(strict=True)
+            if any(os.path.samestat(project, p.stat()) for p in (path, *path.parents)):
+                continue
+            if path.is_dir() and os.access(path, os.W_OK | os.X_OK):
+                return path
+        except OSError:
+            continue
+    raise ValueError("No temporary directory outside the project")
+
+
 def kill_worker(worker):
     try:
         os.killpg(worker.pid, signal.SIGKILL)
@@ -271,11 +289,12 @@ def kill_worker(worker):
 
 
 class Server:
-    def __init__(self, root_fd, compiler, identity, worker_script=None):
+    def __init__(self, root_fd, compiler, identity, worker_script=None, *, scratch):
         # Linux PR_SET_CHILD_SUBREAPER: query descendants are ours to reap.
         if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
             raise OSError("cannot own query descendants")
         self.root_fd = root_fd
+        self.scratch = scratch
         self.compiler = compiler
         self.worker_script = Path(worker_script) if worker_script is not None else Path(__file__).resolve()
         self.identity = identity
@@ -305,7 +324,7 @@ class Server:
     def start_job(self, request_id, name, arguments):
         command = [sys.executable, "-I", "-B", str(self.worker_script), "--worker", str(self.root_fd),
                    str(self.compiler), self.identity["build"]]
-        scratch = tempfile.TemporaryDirectory(prefix="mgn-mcp-", dir="/tmp")
+        scratch = tempfile.TemporaryDirectory(prefix="mgn-mcp-", dir=self.scratch)
         environment = dict(os.environ, TMPDIR=scratch.name, TEMP=scratch.name, TMP=scratch.name)
         try:
             worker = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -503,19 +522,26 @@ def worker_main(argv):
     return 0
 
 
-def main(argv, compiler, identity, *, worker_script=None):
+def run_project(argv, serve):
     try:
         root_fd = open_project(argv)
     except (OSError, ValueError, TypeError):
         print("mgn mcp: expected one readable regular mognitio.toml manifest", file=sys.stderr)
         return 2
     try:
-        return Server(root_fd, Path(compiler), identity, worker_script).run()
+        return serve(root_fd, scratch_root(root_fd))
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         print("mgn mcp: unrecoverable protocol supervisor failure", file=sys.stderr)
         return 3
     finally:
         os.close(root_fd)
+
+
+def main(argv, compiler, identity, *, worker_script=None):
+    def serve(root_fd, scratch):
+        return Server(root_fd, Path(compiler), identity, worker_script, scratch=scratch).run()
+
+    return run_project(argv, serve)
 
 
 if __name__ == "__main__":

@@ -160,6 +160,13 @@ Installer interruption recovery regressions (temporary payload fixtures, no syst
 python3 tests/v015-installer-recovery.py
 ```
 
+Check selector ownership, interrupted updates and exact repeat installs using
+extracted Linux bundles. Both installations use disposable user prefixes.
+
+```sh
+python3 tests/v200-installer.py --previous PATH_TO_1_9_0/mognitio --bundle PATH_TO_2_0_0/mognitio
+```
+
 The LSP suite also covers missing-manifest transitions, syntax-only input kinds,
 and initialization retry with a different semantic legend.
 

@@ -27,7 +27,7 @@ def pinned_session(root, identity, *, directory=None, files=None):
                 path = session / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(f"/proc/self/fd/{fd}", path)
-        if payload_identity(session) != identity:
+        if payload_identity(session, expected_build=identity["build"]) != identity:
             raise ValueError("Payload generation changed during session setup")
         # Both servers perform lazy imports. Resolve every helper from the copy,
         # even if command startup has already imported the installed package.

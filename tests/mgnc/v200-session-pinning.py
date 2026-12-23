@@ -113,7 +113,8 @@ class SessionTests(unittest.TestCase):
 
     def test_changed_copy_is_rejected_and_removed(self):
         copied = []
-        def identity(root):
+        def identity(root, *, expected_build):
+            self.assertEqual(expected_build, IDENTITY["build"])
             copied.append(root)
             return {**IDENTITY, "build": "changed"}
         with patch.object(entry, "payload_identity", side_effect=identity):
@@ -151,7 +152,7 @@ class SessionTests(unittest.TestCase):
                           f'sys.path.insert(0, {str(ROOT)!r})\n'
                           'from tools.selfhost import entry\n'
                           f'entry.ROOT=Path({str(self.install)!r})\n'
-                          'def record(root):\n'
+                          'def record(root, *, expected_build=None):\n'
                           f'    Path({str(self.base / "session-path")!r}).write_text(str(root))\n'
                           f'    return {IDENTITY!r}\n'
                           'entry.payload_identity=record\n'

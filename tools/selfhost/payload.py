@@ -71,7 +71,7 @@ def file_info(path):
     return _file_info(path)[0]
 
 
-def payload_identity(root, *, bootstrap_seed=False, rc_seed=False):
+def payload_identity(root, *, bootstrap_seed=False, rc_seed=False, expected_build=None):
     if bootstrap_seed and rc_seed:
         raise ValueError("Ambiguous producer format")
     sources_expected = SEED_SOURCES if bootstrap_seed else RC_SOURCES if rc_seed else SOURCES
@@ -125,7 +125,14 @@ def payload_identity(root, *, bootstrap_seed=False, rc_seed=False):
         raise ValueError("Bundled adapter license differs from its source")
     if files[HOST]["sha256"] != host_lock["adapterSha256"]:
         raise ValueError("Native host adapter differs from its qualified build")
-    embedded = request(root / COMPILER, build, "identity", timeout=10)
+    guard = None
+    if expected_build is not None:
+        # The original install may no longer exist. Use the private copy's
+        # guard only after checking all helper bytes against the pinned build.
+        if build != expected_build:
+            raise ValueError("Payload generation changed during session setup")
+        guard = root / "tools/lsp/worker_exec.py"
+    embedded = request(root / COMPILER, build, "identity", timeout=10, guard=guard)
     if embedded.status != "ok" or embedded.fields != (ident["version"], inputs["source"]):
         raise ValueError("Embedded native compiler identity mismatch")
     return ident

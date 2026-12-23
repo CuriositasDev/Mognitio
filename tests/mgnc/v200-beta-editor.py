@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import tempfile
 from unittest.mock import patch
@@ -162,6 +163,33 @@ def parity(payload, root, manifest, dependency, saved, version):
             peer.close()
 
 
+def replace_before_initialize(payload, root, entry, text, version):
+    # Wait until the generation has been opened, then remove the installation
+    # path before the client supplies its workspace. Use real identity probes.
+    class ReplacingPeer(protocol.Peer):
+        def send(self, message):
+            if message.get("method") == "initialize":
+                assert select.select([self.process.stderr], [], [], 10)[0]
+                assert b"Memory enforcement" in self.process.stderr.readline()
+                installed.rename(removed)
+            return super().send(message)
+
+    with tempfile.TemporaryDirectory() as folder:
+        installed = Path(folder) / "installed"
+        removed = Path(folder) / "removed"
+        shutil.copytree(payload, installed)
+        with patch.object(protocol, "PAYLOAD", installed):
+            peer = ReplacingPeer(root=root, capabilities=CAPS)
+        try:
+            assert removed.is_dir() and not installed.exists()
+            legend = profile(peer.initialize["result"], version)
+            peer.open(entry.as_uri(), text)
+            tokens(peer, entry.as_uri(), legend, 20)
+        finally:
+            peer.close()
+    print("PASS live native LSP generation across replacement before initialize")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path)
@@ -193,6 +221,8 @@ def main():
         entry.write_bytes(text.encode())
         dependency.write_bytes(saved.encode())
         assert observe(root, entry, text, version, True) == observe(root, entry, text, version, False)
+        if args.release:
+            replace_before_initialize(payload, root, entry, text, version)
         parity(payload, root, manifest, dependency, saved, version)
         dependency.unlink()
         commands.lsp(payload, root, manifest, entry)

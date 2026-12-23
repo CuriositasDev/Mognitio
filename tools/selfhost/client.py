@@ -126,7 +126,8 @@ def send_body(sock, body):
     packet(sock, b"")
 
 
-def request(compiler, build, profile, *, path="", generation="", timeout=None, on_ready=None, on_application=None):
+def request(compiler, build, profile, *, path="", generation="", timeout=None, on_ready=None, on_application=None,
+            guard=None):
     if not re.fullmatch("[0-9a-f]{64}", build):
         raise ValueError("Invalid compiler identity")
     if profile not in ("identity", "analysis", "syntax", "index", "inspect", "tests", "build", "suite", "application"):
@@ -153,7 +154,8 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
         return value
 
     parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
-    guard = Path(__file__).resolve().parents[1] / "lsp/worker_exec.py"
+    if guard is None:
+        guard = Path(__file__).resolve().parents[1] / "lsp/worker_exec.py"
     launch = [sys.executable, "-I", "-B", str(guard), str(os.getpid()), "--argv0", EXEC_NAME,
               os.path.abspath(compiler)]
     with parent, child, subprocess.Popen(launch, stdin=child, stdout=child,

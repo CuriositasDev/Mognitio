@@ -49,6 +49,15 @@ class Release(unittest.TestCase):
             freeze(ROOT, self.root / "wrong", bad, mode="release")
         self.assertFalse((self.root / "wrong").exists())
 
+    def test_session_guard_requires_the_already_verified_build(self):
+        identity = payload_identity(seed, rc_seed=True)
+        with patch.object(payload, "request", wraps=payload.request) as request:
+            with self.assertRaisesRegex(ValueError, "generation changed"):
+                payload_identity(seed, rc_seed=True, expected_build="0" * 64)
+            request.assert_not_called()
+            self.assertEqual(payload_identity(seed, rc_seed=True, expected_build=identity["build"]), identity)
+            self.assertEqual(request.call_args.kwargs["guard"], seed / "tools/lsp/worker_exec.py")
+
     def test_control_graph_and_packaging(self):
         # Exercise the real producer lock, freeze, manifests, graph verifier
         # and both archive writers. Substitute only compiler execution and its

@@ -2,7 +2,6 @@
 """Offline, ownership-recorded user installation. Verify the bundle externally first."""
 import argparse
 import base64
-from contextlib import contextmanager
 import errno
 import fcntl
 import hashlib
@@ -163,53 +162,82 @@ def file_id(stream):
     info = os.fstat(stream.fileno())
     return [info.st_dev, info.st_ino]
 
-def append_entry(log, entry):
-    data = json_bytes(entry)
-    log.write(hashlib.sha256(data).hexdigest().encode() + b" " + data)
-    log.flush()
-
-def read_entry(line):
-    checksum, _, data = line.partition(b" ")
+def read_checkpoint(path):
+    info = path.lstat()
+    if (path.is_symlink() or not path.is_file() or info.st_mode & 0o7777 != 0o600
+            or info.st_uid != os.geteuid() or info.st_nlink != 1):
+        raise ValueError("Invalid pending write record: " + str(path))
+    raw = path.read_bytes()
+    checksum, _, data = raw.partition(b" ")
     if checksum != hashlib.sha256(data).hexdigest().encode():
         raise ValueError("Pending write record changed")
     entry = json.loads(data)
-    if not isinstance(entry, dict):
-        raise ValueError("Invalid pending write record")
-    return entry
+    if not isinstance(entry, dict) or entry.get("id") != directory_id(path) or "entries" not in entry:
+        raise ValueError("Unrecognized pending record. Recover with the original installer.")
+    return entry, file_record(raw, 0o600)
 
-@contextmanager
-def pending_write(management, destination, *, staging=False):
-    # At most one rename can be in flight under the installer lock. Before
-    # the first journal commit this log also covers the empty staging tree.
-    global TRANSACTION_STARTED
-    marker = management / "pending-write"
-    token = secrets.token_hex(16)
-    with anonymous(management) as log:
-        header = {"id": file_id(log), "token": token, "staging": staging,
-                  "destination": str(destination.relative_to(management.parent.parent)),
-                  "parent": directory_id(destination.parent)}
-        append_entry(log, header)
-        publish(log, marker, 0o600)
-        TRANSACTION_STARTED = True
-        yield log, token
-        if directory_id(marker) != header["id"]:
+class PendingWrite:
+    """One replacement under the prefix lock, optionally with journal setup."""
+    def __init__(self, management, destination, *, staging=False):
+        self.marker = management / "pending-write"
+        self.token = secrets.token_hex(16)
+        self.header = {"token": self.token, "staging": staging,
+                       "destination": str(destination.relative_to(management.parent.parent)),
+                       "parent": directory_id(destination.parent)}
+        self.entries = []
+        self.saved = None
+
+    def checkpoint(self, **step):
+        # Never append to a visible record. A successor names its exact
+        # predecessor and is complete even if killed before the rename.
+        global TRANSACTION_STARTED
+        with anonymous(self.marker.parent) as log:
+            data = json_bytes(dict(self.header, id=file_id(log), entries=self.entries,
+                                   previous=self.saved, **step))
+            raw = hashlib.sha256(data).hexdigest().encode() + b" " + data
+            log.write(raw)
+            if self.saved is None:
+                publish(log, self.marker, 0o600)
+                TRANSACTION_STARTED = True
+            else:
+                successor = self.marker.with_name("pending-write.tmp-" + self.token)
+                publish(log, successor, 0o600)
+                if read_checkpoint(self.marker)[1] != self.saved:
+                    raise ValueError("Pending write record changed")
+                successor.replace(self.marker)
+            self.saved = file_record(raw, 0o600)
+
+    def create(self, work, path, *, selector=None):
+        if present(path):
+            raise ValueError("Staging path already exists: " + str(path))
+        item = {"selector": selector} if selector else {"directory": str(path.relative_to(work))}
+        # Only this one creation can be ahead of the confirmed identities.
+        # A new directory inherits the setgid bit from its parent.
+        if not selector:
+            item["mode"] = 0o700 | (path.parent.stat().st_mode & 0o2000)
+        self.checkpoint(creating=item, parentId=directory_id(path.parent))
+        if selector:
+            path.symlink_to(selector)
+        else:
+            path.mkdir(mode=0o700)
+        key = directory_id(path)
+        self.entries.append(dict(item, id=key))
+        return key
+
+    def replace(self, path, data, mode):
+        temporary = path.with_name(path.name + ".tmp-" + self.token)
+        with anonymous(path.parent) as stream:
+            stream.write(data)
+            self.checkpoint(temporary=file_id(stream), expected=file_record(data, mode))
+            publish(stream, temporary, mode)
+            temporary.replace(path)
+        if read_checkpoint(self.marker)[1] != self.saved:
             raise ValueError("Pending write record changed")
-        marker.unlink()
-
-def replace_file(path, data, mode, pending):
-    log, token = pending
-    temporary = path.with_name(path.name + ".tmp-" + token)
-    with anonymous(path.parent) as stream:
-        stream.write(data)
-        append_entry(log, {"temporary": file_id(stream), "expected": file_record(data, mode)})
-        os.fsync(log.fileno())
-        publish(stream, temporary, mode)
-        temporary.replace(path)
+        self.marker.unlink()
 
 def atomic_file(path, data, mode):
     management = path.parent if path.parent.name != "bin" else path.parent.parent / "lib/mognitio"
-    with pending_write(management, path) as pending:
-        replace_file(path, data, mode, pending)
+    PendingWrite(management, path).replace(path, data, mode)
 
 def state_matches(path, value):
     if value is None:
@@ -325,28 +353,20 @@ def prepare_workspace(management, source, journal):
     target = Path("lib/mognitio") / journal["new"]
     state = journal["state"]
     path = management / "journal.json"
-    with pending_write(management, path, staging=True) as pending:
-        log, token = pending
-        work = management / (".staging-" + token)
-        work.mkdir(mode=0o700)
-        append_entry(log, {"directory": ".", "id": directory_id(work)})
-        link = work / "current"
-        link.symlink_to(journal["new"])
-        append_entry(log, {"selector": journal["new"], "id": directory_id(link)})
-        journal["workspace"] = {"name": work.name, "id": directory_id(work), "link": directory_id(link)}
-        for item in (source, *sorted(source.rglob("*"))):
-            relative = item.relative_to(source)
-            name = str(target / relative)
-            if item.is_dir() and not item.is_symlink():
-                directory = work / "payload" / relative
-                directory.mkdir()
-                key = directory_id(directory)
-                append_entry(log, {"directory": str(directory.relative_to(work)), "id": key})
-                state["directories"][name] = key
-            else:
-                state["files"][name] = record(item)
-        state["inventoryDigest"] = inventory_digest(state)
-        replace_file(path, json_bytes(journal), 0o600, pending)
+    pending = PendingWrite(management, path, staging=True)
+    work = management / (".staging-" + pending.token)
+    root = pending.create(work, work)
+    link = pending.create(work, work / "current", selector=journal["new"])
+    journal["workspace"] = {"name": work.name, "id": root, "link": link}
+    for item in (source, *sorted(source.rglob("*"))):
+        relative = item.relative_to(source)
+        name = str(target / relative)
+        if item.is_dir() and not item.is_symlink():
+            state["directories"][name] = pending.create(work, work / "payload" / relative)
+        else:
+            state["files"][name] = record(item)
+    state["inventoryDigest"] = inventory_digest(state)
+    pending.replace(path, json_bytes(journal), 0o600)
     return work
 
 def check_directory(path, expected):
@@ -410,74 +430,108 @@ def commit_state(path, journal):
         raise ValueError("Ownership record changed during installation")
     write_json(path, journal["state"])
 
-def unfinished_tree(work, entries):
-    # No payload bytes can have been copied before the journal was committed.
-    # Allow a retry after removing some of the recorded empty directories.
+def staging_path(work, item):
+    if "selector" in item:
+        if not re.fullmatch("versions/[0-9a-f]{64}", item["selector"]):
+            raise ValueError("Invalid pending selector")
+        return work / "current"
+    name = item["directory"]
+    if name == ".":
+        return work
+    if name != "payload" and not name.startswith("payload/"):
+        raise ValueError("Invalid pending directory")
+    return member(work, name)
+
+def unfinished_tree(work, entries, creating, parent):
+    # Validate the whole tree before removing anything. On a second recovery
+    # any subset of the checked children may already have been removed.
     if not present(work):
         return []
-    if not entries or entries[0].get("directory") != ".":
-        raise ValueError("Unidentified staging directory: " + str(work))
-    check_directory(work, entries[0]["id"])
-    expected = {}
-    for entry in entries:
-        if "selector" in entry:
-            path = work / "current"
-            value = {"kind": "link", "target": entry["selector"]}
-        else:
-            name = entry["directory"]
-            if name != "." and not (name == "payload" or name.startswith("payload/")):
-                raise ValueError("Invalid pending directory")
-            path = work if name == "." else member(work, name)
-            value = entry["id"]
-        expected[path] = (entry["id"], value)
+    expected = {staging_path(work, item): item for item in entries}
+    if creating:
+        path = staging_path(work, creating)
+        if path in expected:
+            raise ValueError("Duplicate pending creation")
+        expected[path] = creating
     pending = []
-    for path in (work, *work.rglob("*")):
-        if path not in expected or directory_id(path) != expected[path][0]:
+    remaining = [work]
+    while remaining:
+        path = remaining.pop()
+        item = expected.get(path)
+        if not item:
             raise ValueError("Unrecognized staging entry: " + str(path))
-        value = expected[path][1]
-        if isinstance(value, list):
-            check_directory(path, value)
-        elif not matches(path, value):
-            raise ValueError("Changed staging selector: " + str(path))
+        info = path.lstat()
+        key = [info.st_dev, info.st_ino]
+        if info.st_uid != os.geteuid():
+            raise ValueError("Changed staging owner: " + str(path))
+        if item is creating:
+            # The syscall succeeded but the next checkpoint did not.
+            check_directory(path.parent, parent)
+            if info.st_dev != parent[0]:
+                raise ValueError("Changed staging device: " + str(path))
+        elif key != item["id"]:
+            raise ValueError("Replaced staging entry: " + str(path))
+        if "selector" in item:
+            value = {"kind": "link", "target": item["selector"]}
+            if info.st_nlink != 1 or not matches(path, value):
+                raise ValueError("Changed staging selector: " + str(path))
+        else:
+            check_directory(path, key)
+            if info.st_mode & 0o7777 != item["mode"] or (item is creating and any(path.iterdir())):
+                raise ValueError("Changed staging directory: " + str(path))
+            remaining.extend(path.iterdir())
+            value = key
         pending.append((path, value))
-    return sorted(pending, key=lambda item: len(item[0].parts), reverse=True)
+    return reversed(pending)
 
 def recover_write(management):
     marker = management / "pending-write"
-    if marker.is_symlink() or not marker.is_file() or marker.stat().st_mode & 0o7777 != 0o600:
-        raise ValueError("Invalid pending write record")
-    lines = marker.read_bytes().splitlines(keepends=True)
-    if not lines:
-        raise ValueError("Empty pending write record")
-    header, *entries = map(read_entry, lines)
+    header, saved = read_checkpoint(marker)
     token = header["token"]
     target = header["destination"]
-    if (header["id"] != directory_id(marker) or not re.fullmatch("[0-9a-f]{32}", token)
+    if (not re.fullmatch("[0-9a-f]{32}", token)
             or target not in (*ENTRIES, "lib/mognitio/journal.json", "lib/mognitio/install-state.json")
             or (header["staging"] and target != "lib/mognitio/journal.json")):
         raise ValueError("Unrecognized pending write")
     destination = member(management.parent.parent, target)
     check_directory(destination.parent, header["parent"])
     temporary = destination.with_name(destination.name + ".tmp-" + token)
-    record = entries.pop() if entries and "temporary" in entries[-1] else None
+    successor = management / ("pending-write.tmp-" + token)
+    entries = header["entries"]
+    creating = header.get("creating")
     pending = []
+    snapshot = None
+    if present(successor):
+        # A complete but not yet renamed checkpoint confirms the last
+        # creation. Its own next operation could not have started.
+        next_record, snapshot = read_checkpoint(successor)
+        confirmed = next_record["entries"]
+        if (not creating or next_record["previous"] != saved or not confirmed
+                or any(next_record[k] != header[k] for k in ("token", "destination", "parent", "staging"))
+                or confirmed != entries + [dict(creating, id=confirmed[-1]["id"])]):
+            raise ValueError("Unrecognized pending write successor")
+        entries = confirmed
+        creating = None
     if present(temporary):
-        if (not record or directory_id(temporary) != record["temporary"] or temporary.is_symlink()
-                or not matches(temporary, record["expected"])):
+        if (directory_id(temporary) != header.get("temporary") or temporary.is_symlink()
+                or not matches(temporary, header["expected"])):
             raise ValueError("Pending file changed: " + str(temporary))
-        pending.append((temporary, record["expected"]))
+        pending.append((temporary, header["expected"]))
     if header["staging"]:
         if present(destination):
             # The journal took ownership of the tree just before the kill.
-            if (not record or pending or directory_id(destination) != record["temporary"]
-                    or not matches(destination, record["expected"])):
+            if (pending or directory_id(destination) != header.get("temporary")
+                    or not matches(destination, header["expected"])):
                 raise ValueError("Initial transaction journal changed")
         else:
-            pending.extend(unfinished_tree(management / (".staging-" + token), entries))
-    elif entries:
+            pending.extend(unfinished_tree(management / (".staging-" + token), entries,
+                                           creating, header.get("parentId")))
+    elif entries or creating:
         raise ValueError("Unexpected pending entries")
+    if snapshot is not None:
+        pending.append((successor, snapshot))
     cleanup(pending)
-    if directory_id(marker) != header["id"]:
+    if read_checkpoint(marker)[1] != saved:
         raise ValueError("Pending write record changed")
     marker.unlink()
 

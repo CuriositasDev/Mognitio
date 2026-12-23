@@ -236,6 +236,7 @@ class InstallerTests(unittest.TestCase):
         before = state.read_bytes()
         notice = current / "NOTICES.txt"
         original = notice.read_bytes()
+        original_mode = notice.stat().st_mode & 0o7777
         for content in (b"local change", None):
             with self.subTest(content=content):
                 if content is None:
@@ -249,6 +250,9 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(list((self.management / "versions").iterdir()), [self.management / old])
                 self.assertEqual(notice.read_bytes() if notice.exists() else None, content)
         notice.write_bytes(original)
+        # Recreating the file applies the caller's umask. Restore the
+        # recorded mode too, so the next failure isolates the inventory.
+        notice.chmod(original_mode)
         incomplete = json.loads(before)
         del incomplete["files"]["lib/mognitio/" + old + "/NOTICES.txt"]
         state.write_text(json.dumps(incomplete))

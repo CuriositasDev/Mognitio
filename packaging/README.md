@@ -120,11 +120,18 @@ requires the exact formal version contained in the bundle. Both programs are
 exposed under PREFIX/bin, which the installer prints for PATH setup.
 
 The installer locks the prefix, validates payload and ownership, stages an
-immutable generation, and atomically switches the active generation. Interrupted
-operations are recovered on the next invocation. Retry with the same verified
-installer. If it reports a conflict or cannot identify the interrupted work,
-it keeps the journal and exits with status 2. Use the original installer for
-journals from older versions. Leave temporary directories and links in place.
+immutable generation, and atomically switches the active generation. Choose
+a Linux filesystem that supports unnamed temporary files (`O_TMPFILE`) and
+hard links, with `/proc/self/fd` accessible. Each copied file receives its name
+only after its contents and permissions are complete.
+
+If the installer stops, retry with the same verified bundle after resolving
+any write or space limits. The installer checks `pending-write` for interrupted
+file replacements and `journal.json` for the installation in progress. Leave
+both records, temporary directories and links in place. If recovery encounters
+changed or unrecognized data, it keeps the conflicting items and exits with
+status 2. Use the original installer for journals from older versions.
+
 Repeating the same verified version is a no-op. Downgrades and a different build
 of the same version are rejected. Previous generations remain available to
 existing processes.

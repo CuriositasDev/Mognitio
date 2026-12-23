@@ -15,13 +15,39 @@ import unittest
 # Stop the isolated child inside the real filesystem operation. Unlike
 # exception injection, SIGKILL cannot run finally blocks or context managers.
 KILL_AT_OPERATION = """
-import os, runpy, signal, sys
+import os, resource, runpy, signal, sys
 stage = sys.argv[1]
 sys.argv = sys.argv[2:]
+prefix = sys.argv[2]
+runtime = os.path.join(os.path.dirname(sys.argv[0]), "payload/runtime/compiler")
+journal = prefix + "/lib/mognitio/journal.json"
+copying = False
 def interrupt(event, args):
+    global copying
+    if event == "open" and args[0] == runtime and os.path.isfile(journal):
+        copying = True
+        if stage == "short-write":
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
+            print("write limit applied", flush=True)
+    if copying and stage == "before-mode" and event == "os.chmod" and isinstance(args[0], int):
+        info = os.fstat(args[0])
+        if info.st_size == os.stat(runtime).st_size and info.st_nlink == 0:
+            os.kill(os.getpid(), signal.SIGKILL)
+    if event == "os.link":
+        name = os.path.basename(os.fsdecode(args[1]))
+        if ((stage == "before-publish" and name == "compiler")
+                or (stage == "before-marker" and name == "pending-write")
+                or (stage == "before-journal-link" and name.startswith("journal.json.tmp-"))):
+            os.kill(os.getpid(), signal.SIGKILL)
+    if stage == "before-tree" and event == "os.mkdir" and os.fsdecode(args[0]).endswith("/payload"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    if stage == "after-journal" and event == "os.remove" and os.fsdecode(args[0]).endswith("/pending-write"):
+        os.kill(os.getpid(), signal.SIGKILL)
     if event == "os.rename":
         dest = os.fsdecode(args[1])
-        if ((stage == "prepared" and "/lib/mognitio/versions/" in dest)
+        if (dest == prefix + "/" + stage
+                or (stage == "prepared" and "/lib/mognitio/versions/" in dest)
                 or (stage == "entries" and dest.endswith("/lib/mognitio/current"))):
             os.kill(os.getpid(), signal.SIGKILL)
     if stage == "recovered" and event == "os.remove" and os.fsdecode(args[0]).endswith("/lib/mognitio/journal.json"):
@@ -63,7 +89,16 @@ class InstallerTests(unittest.TestCase):
         if stage == "removing":
             command.append("--uninstall")
         run = subprocess.run(command, env=env, capture_output=True, timeout=60)
-        self.assertEqual(run.returncode, -signal.SIGKILL, (run.stdout, run.stderr))
+        if stage == "short-write":
+            self.assertIn(b"write limit applied", run.stdout)
+            self.assertIn(run.returncode, (1, 2), (run.stdout, run.stderr))
+        else:
+            self.assertEqual(run.returncode, -signal.SIGKILL, (run.stdout, run.stderr))
+
+    def residue(self):
+        return {p.relative_to(self.prefix) for p in self.prefix.rglob("*")
+                if p.name in ("journal.json", "pending-write") or p.name.startswith(".staging-")
+                or ".tmp-" in p.name}
 
     def versions(self, version):
         for tool, title in (("mgn", "Mognitio"), ("mognitio-lsp", "mognitio-lsp")):
@@ -307,6 +342,123 @@ class InstallerTests(unittest.TestCase):
         for item in (bundle / "payload").rglob("*"):
             if item.is_file():
                 self.assertEqual((dest / item.relative_to(bundle / "payload")).read_bytes(), item.read_bytes())
+
+    def test_copy_interruption_preserves_old_release_and_allows_retry_or_removal(self):
+        for stage in ("before-mode", "before-publish", "short-write"):
+            for remove in (False, True):
+                with self.subTest(stage=stage, remove=remove):
+                    self.prefix = self.prefix.parent / f"{stage}-{remove}"
+                    self.install(previous)
+                    state = self.management / "install-state.json"
+                    before = state.read_bytes()
+                    current = os.readlink(self.management / "current")
+                    self.interrupt(stage)
+                    self.assertFalse(list(self.management.glob(".staging-*/payload/runtime/compiler")))
+                    self.assertEqual(state.read_bytes(), before)
+                    self.assertEqual(os.readlink(self.management / "current"), current)
+                    self.versions("1.9.0")
+                    if not remove:
+                        self.install(bundle)
+                        self.versions("2.0.0")
+                        self.install(bundle)
+                    self.install(bundle, uninstall=True)
+                    self.assertFalse(self.residue())
+                    self.assertFalse(state.exists())
+
+    def test_kill_during_setup_and_metadata_writes_preserves_unrelated_names(self):
+        stages = ("before-marker", "before-tree", "before-journal-link",
+                  "lib/mognitio/journal.json", "after-journal", "bin/mgn",
+                  "bin/mognitio-lsp", "lib/mognitio/install.py", "lib/mognitio/uninstall.sh",
+                  "lib/mognitio/install-state.json")
+        for index, stage in enumerate(stages):
+            with self.subTest(stage=stage):
+                self.prefix = self.prefix.parent / f"write-{index}"
+                self.install(previous)
+                user = self.prefix / "bin/mgn.tmp-user"
+                user.write_bytes(b"user")
+                link = self.management / "journal.json.tmp-user"
+                link.symlink_to("missing")
+                unrelated = self.residue()
+                self.interrupt(stage)
+                self.assertEqual((self.management / "pending-write").is_file(), stage != "before-marker")
+                self.install(bundle)
+                self.assertEqual(self.residue(), unrelated)
+                self.versions("2.0.0")
+                self.install(bundle, uninstall=True)
+                self.assertEqual(self.residue(), unrelated)
+                self.assertEqual(user.read_bytes(), b"user")
+                self.assertEqual(os.readlink(link), "missing")
+
+    def test_pending_write_refuses_modified_or_replaced_file(self):
+        for stage in ("lib/mognitio/journal.json", "bin/mgn", "lib/mognitio/install-state.json"):
+            with self.subTest(stage=stage):
+                self.prefix = self.prefix.parent / Path(stage).name
+                self.install(previous)
+                self.interrupt(stage)
+                marker = self.management / "pending-write"
+                record = marker.read_bytes()
+                dest = self.prefix / stage
+                temporary, = dest.parent.glob(dest.name + ".tmp-*")
+                saved = self.prefix / "saved"
+                temporary.rename(saved)
+                shutil.copy2(saved, temporary)
+                copy = temporary.stat()
+                self.install(bundle, code=2)
+                self.assertTrue(os.path.samestat(copy, temporary.stat()))
+                self.assertEqual(marker.read_bytes(), record)
+                temporary.rename(self.prefix / "copy")
+                saved.rename(temporary)
+                content = temporary.read_bytes()
+                temporary.write_bytes(b"user")
+                self.install(bundle, uninstall=True, code=2)
+                self.assertEqual(temporary.read_bytes(), b"user")
+                self.assertEqual(marker.read_bytes(), record)
+                temporary.write_bytes(content)
+                self.install(bundle)
+                self.assertFalse(self.residue())
+                self.versions("2.0.0")
+
+    def test_pending_setup_refuses_foreign_entries_and_replaced_record(self):
+        self.interrupt("lib/mognitio/journal.json")
+        work, = self.management.glob(".staging-*")
+        marker = self.management / "pending-write"
+        log = marker.read_bytes()
+        saved = self.prefix / "saved"
+        marker.rename(saved)
+        shutil.copy2(saved, marker)
+        self.install(bundle, code=2)
+        self.assertEqual(marker.read_bytes(), log)
+        marker.rename(self.prefix / "copy")
+        saved.rename(marker)
+        damaged = log.replace(b"journal.json", b"install-state.json")
+        self.assertNotEqual(damaged, log)
+        marker.write_bytes(damaged)
+        self.install(bundle, code=2)
+        self.assertEqual(marker.read_bytes(), damaged)
+        marker.write_bytes(log)
+        extra = work / "payload/extra"
+        extra.write_bytes(b"user")
+        pending = self.residue()
+        self.install(bundle, code=2)
+        self.assertEqual(extra.read_bytes(), b"user")
+        self.assertEqual(self.residue(), pending)
+        extra.unlink()
+        self.install(bundle)
+        self.assertFalse(self.residue())
+
+    def test_kill_during_rollback_and_state_commit_recovery(self):
+        for phase, target in (("entries", "lib/mognitio/install.py"),
+                              ("switched", "lib/mognitio/install-state.json")):
+            with self.subTest(phase=phase):
+                self.prefix = self.prefix.parent / phase
+                self.install(previous)
+                self.install(bundle, fault=phase, code=2)
+                self.interrupt(target)
+                self.install(bundle)
+                self.assertFalse(self.residue())
+                self.versions("2.0.0")
+                self.install(bundle, uninstall=True)
+                self.assertFalse(self.residue())
 
     def test_kill_before_placement_or_switch_reclaims_only_this_workspace(self):
         for stage in ("prepared", "entries"):

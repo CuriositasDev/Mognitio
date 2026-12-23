@@ -2,7 +2,7 @@
 """Offline, ownership-recorded user installation. Verify the bundle externally first."""
 import argparse
 import base64
-from contextlib import ExitStack
+from contextlib import contextmanager
 import errno
 import fcntl
 import hashlib
@@ -15,7 +15,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
+import secrets
 
 TRANSACTION_STARTED = False
 SELECTOR = "lib/mognitio/current"
@@ -130,19 +130,86 @@ def verify_payload(payload, *, reference=None):
 def file_record(data, mode):
     return {"kind": "file", "digest": hashlib.sha256(data).hexdigest(), "mode": mode}
 
-def atomic_file(path, data, mode):
-    # Replacing a directory entry never writes through its final symlink.
-    fd, name = tempfile.mkstemp(prefix=path.name + ".tmp-", dir=path.parent)
-    temporary = Path(name)
+def anonymous(directory):
+    # An interrupted write has no directory entry, even after SIGKILL.
     try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            os.fchmod(stream.fileno(), mode)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
+        fd = os.open(directory, os.O_TMPFILE | os.O_RDWR, 0o600)
+    except OSError as error:
+        if error.errno in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
+            raise ValueError("Choose a prefix supporting Linux unnamed temporary files: " + str(directory)) from error
+        raise
+    return os.fdopen(fd, "w+b")
+
+def publish(stream, path, mode):
+    stream.flush()
+    os.fchmod(stream.fileno(), mode)
+    os.fsync(stream.fileno())
+    # A directory descriptor selects linkat with AT_SYMLINK_FOLLOW for the
+    # anonymous Linux file. A pre-existing destination always wins.
+    parent = os.open(path.parent, os.O_DIRECTORY | os.O_PATH)
+    try:
+        os.link(f"/proc/self/fd/{stream.fileno()}", path.name, dst_dir_fd=parent, follow_symlinks=True)
     finally:
-        temporary.unlink(missing_ok=True)
+        os.close(parent)
+
+def copy_payload_file(source, destination):
+    path = Path(destination)
+    with open(source, "rb") as incoming, anonymous(path.parent) as outgoing:
+        shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+        publish(outgoing, path, os.fstat(incoming.fileno()).st_mode & 0o7777)
+    return destination
+
+def file_id(stream):
+    info = os.fstat(stream.fileno())
+    return [info.st_dev, info.st_ino]
+
+def append_entry(log, entry):
+    data = json_bytes(entry)
+    log.write(hashlib.sha256(data).hexdigest().encode() + b" " + data)
+    log.flush()
+
+def read_entry(line):
+    checksum, _, data = line.partition(b" ")
+    if checksum != hashlib.sha256(data).hexdigest().encode():
+        raise ValueError("Pending write record changed")
+    entry = json.loads(data)
+    if not isinstance(entry, dict):
+        raise ValueError("Invalid pending write record")
+    return entry
+
+@contextmanager
+def pending_write(management, destination, *, staging=False):
+    # At most one rename can be in flight under the installer lock. Before
+    # the first journal commit this log also covers the empty staging tree.
+    global TRANSACTION_STARTED
+    marker = management / "pending-write"
+    token = secrets.token_hex(16)
+    with anonymous(management) as log:
+        header = {"id": file_id(log), "token": token, "staging": staging,
+                  "destination": str(destination.relative_to(management.parent.parent)),
+                  "parent": directory_id(destination.parent)}
+        append_entry(log, header)
+        publish(log, marker, 0o600)
+        TRANSACTION_STARTED = True
+        yield log, token
+        if directory_id(marker) != header["id"]:
+            raise ValueError("Pending write record changed")
+        marker.unlink()
+
+def replace_file(path, data, mode, pending):
+    log, token = pending
+    temporary = path.with_name(path.name + ".tmp-" + token)
+    with anonymous(path.parent) as stream:
+        stream.write(data)
+        append_entry(log, {"temporary": file_id(stream), "expected": file_record(data, mode)})
+        os.fsync(log.fileno())
+        publish(stream, temporary, mode)
+        temporary.replace(path)
+
+def atomic_file(path, data, mode):
+    management = path.parent if path.parent.name != "bin" else path.parent.parent / "lib/mognitio"
+    with pending_write(management, path) as pending:
+        replace_file(path, data, mode, pending)
 
 def state_matches(path, value):
     if value is None:
@@ -255,31 +322,31 @@ def directory_id(path):
     return [info.st_dev, info.st_ino]
 
 def prepare_workspace(management, source, journal):
-    # Use a single private directory for the payload and the atomic selector.
-    # Persist the empty directory identities and expected contents before the
-    # first file copy. A killed installer never has to find work by globbing.
     target = Path("lib/mognitio") / journal["new"]
     state = journal["state"]
-    with ExitStack() as empty:
-        work = Path(tempfile.mkdtemp(prefix=".staging-", dir=management))
-        empty.callback(work.rmdir)
+    path = management / "journal.json"
+    with pending_write(management, path, staging=True) as pending:
+        log, token = pending
+        work = management / (".staging-" + token)
+        work.mkdir(mode=0o700)
+        append_entry(log, {"directory": ".", "id": directory_id(work)})
         link = work / "current"
         link.symlink_to(journal["new"])
-        empty.callback(link.unlink)
+        append_entry(log, {"selector": journal["new"], "id": directory_id(link)})
         journal["workspace"] = {"name": work.name, "id": directory_id(work), "link": directory_id(link)}
-        for path in (source, *sorted(source.rglob("*"))):
-            relative = path.relative_to(source)
+        for item in (source, *sorted(source.rglob("*"))):
+            relative = item.relative_to(source)
             name = str(target / relative)
-            if path.is_dir() and not path.is_symlink():
+            if item.is_dir() and not item.is_symlink():
                 directory = work / "payload" / relative
                 directory.mkdir()
-                empty.callback(directory.rmdir)
-                state["directories"][name] = directory_id(directory)
+                key = directory_id(directory)
+                append_entry(log, {"directory": str(directory.relative_to(work)), "id": key})
+                state["directories"][name] = key
             else:
-                state["files"][name] = record(path)
+                state["files"][name] = record(item)
         state["inventoryDigest"] = inventory_digest(state)
-        write_json(management / "journal.json", journal)
-        empty.pop_all()  # The durable journal now owns all cleanup.
+        replace_file(path, json_bytes(journal), 0o600, pending)
     return work
 
 def check_directory(path, expected):
@@ -343,8 +410,83 @@ def commit_state(path, journal):
         raise ValueError("Ownership record changed during installation")
     write_json(path, journal["state"])
 
+def unfinished_tree(work, entries):
+    # No payload bytes can have been copied before the journal was committed.
+    # Allow a retry after removing some of the recorded empty directories.
+    if not present(work):
+        return []
+    if not entries or entries[0].get("directory") != ".":
+        raise ValueError("Unidentified staging directory: " + str(work))
+    check_directory(work, entries[0]["id"])
+    expected = {}
+    for entry in entries:
+        if "selector" in entry:
+            path = work / "current"
+            value = {"kind": "link", "target": entry["selector"]}
+        else:
+            name = entry["directory"]
+            if name != "." and not (name == "payload" or name.startswith("payload/")):
+                raise ValueError("Invalid pending directory")
+            path = work if name == "." else member(work, name)
+            value = entry["id"]
+        expected[path] = (entry["id"], value)
+    pending = []
+    for path in (work, *work.rglob("*")):
+        if path not in expected or directory_id(path) != expected[path][0]:
+            raise ValueError("Unrecognized staging entry: " + str(path))
+        value = expected[path][1]
+        if isinstance(value, list):
+            check_directory(path, value)
+        elif not matches(path, value):
+            raise ValueError("Changed staging selector: " + str(path))
+        pending.append((path, value))
+    return sorted(pending, key=lambda item: len(item[0].parts), reverse=True)
+
+def recover_write(management):
+    marker = management / "pending-write"
+    if marker.is_symlink() or not marker.is_file() or marker.stat().st_mode & 0o7777 != 0o600:
+        raise ValueError("Invalid pending write record")
+    lines = marker.read_bytes().splitlines(keepends=True)
+    if not lines:
+        raise ValueError("Empty pending write record")
+    header, *entries = map(read_entry, lines)
+    token = header["token"]
+    target = header["destination"]
+    if (header["id"] != directory_id(marker) or not re.fullmatch("[0-9a-f]{32}", token)
+            or target not in (*ENTRIES, "lib/mognitio/journal.json", "lib/mognitio/install-state.json")
+            or (header["staging"] and target != "lib/mognitio/journal.json")):
+        raise ValueError("Unrecognized pending write")
+    destination = member(management.parent.parent, target)
+    check_directory(destination.parent, header["parent"])
+    temporary = destination.with_name(destination.name + ".tmp-" + token)
+    record = entries.pop() if entries and "temporary" in entries[-1] else None
+    pending = []
+    if present(temporary):
+        if (not record or directory_id(temporary) != record["temporary"] or temporary.is_symlink()
+                or not matches(temporary, record["expected"])):
+            raise ValueError("Pending file changed: " + str(temporary))
+        pending.append((temporary, record["expected"]))
+    if header["staging"]:
+        if present(destination):
+            # The journal took ownership of the tree just before the kill.
+            if (not record or pending or directory_id(destination) != record["temporary"]
+                    or not matches(destination, record["expected"])):
+                raise ValueError("Initial transaction journal changed")
+        else:
+            pending.extend(unfinished_tree(management / (".staging-" + token), entries))
+    elif entries:
+        raise ValueError("Unexpected pending entries")
+    cleanup(pending)
+    if directory_id(marker) != header["id"]:
+        raise ValueError("Pending write record changed")
+    marker.unlink()
+
 def recover(management):
     global TRANSACTION_STARTED
+    if present(management / "pending-write"):
+        TRANSACTION_STARTED = True
+        recover_write(management)
+        TRANSACTION_STARTED = False
     journal = management / "journal.json"
     if not present(journal):
         return
@@ -567,7 +709,7 @@ def run(args):
         TRANSACTION_STARTED = True
         staged = work / "payload"
         try:
-            shutil.copytree(bundle / "payload", staged, dirs_exist_ok=True)
+            shutil.copytree(bundle / "payload", staged, dirs_exist_ok=True, copy_function=copy_payload_file)
             if verify_payload(staged) != identity:
                 raise ValueError("Staged payload changed")
             if identity.get("schema") != 2:

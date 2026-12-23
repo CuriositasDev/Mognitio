@@ -2,6 +2,8 @@
 """Offline, ownership-recorded user installation. Verify the bundle externally first."""
 import argparse
 import base64
+from contextlib import ExitStack
+import errno
 import fcntl
 import hashlib
 import json
@@ -125,13 +127,6 @@ def verify_payload(payload, *, reference=None):
             raise ValueError("Native compiler identity mismatch")
     return identity
 
-def switch(current, target):
-    # Keep the rename atomic without claiming a fixed name in the user prefix.
-    with tempfile.TemporaryDirectory(prefix=".switch-", dir=current.parent) as directory:
-        temporary = Path(directory) / "current"
-        temporary.symlink_to(target)
-        temporary.replace(current)
-
 def file_record(data, mode):
     return {"kind": "file", "digest": hashlib.sha256(data).hexdigest(), "mode": mode}
 
@@ -154,15 +149,36 @@ def state_matches(path, value):
         return not present(path)
     return matches(path, value)
 
+def inventories(files):
+    generations = {}
+    for name in files:
+        if name.startswith("lib/mognitio/versions/"):
+            generation, relative = name.split("/", 4)[3:]
+            generations.setdefault(generation, set()).add(relative)
+    return generations
+
+def inventory_digest(state):
+    # Detect incomplete records even when a previous uninstall attempt has
+    # already removed the corresponding payload.json. This is a consistency
+    # check, not a substitute for checking the actual directories and files.
+    return hashlib.sha256(json_bytes({k: v for k, v in state.items() if k != "inventoryDigest"})).hexdigest()
+
 def check_state(prefix, state):
     if not isinstance(state, dict):
         raise ValueError("Missing transaction ownership record")
     files = state.get("files")
-    if (state.get("schema") != 1 or state.get("prefix") != str(prefix)
+    if (state.get("schema") not in (1, 2) or state.get("prefix") != str(prefix)
             or not isinstance(files, dict) or not set(ENTRIES).issubset(files)
             or not isinstance(state.get("directories", {}), dict)
             or not re.fullmatch("[0-9a-f]{64}", state.get("build", ""))):
         raise ValueError("Invalid ownership record for this prefix")
+    if state["schema"] == 1 and ("inventoryDigest" in state or "preserve" in state):
+        raise ValueError("Unexpected legacy ownership fields")
+    if state["schema"] == 2:
+        if state.get("inventoryDigest") != inventory_digest(state):
+            raise ValueError("Incomplete or changed ownership record: install-state.json")
+        if not isinstance(state.get("preserve"), list) or not set(state["preserve"]) <= set(state["directories"]):
+            raise ValueError("Invalid retained directory list")
     version_tuple(state["version"])
     target = "versions/" + state["build"]
     if files.get(SELECTOR) != {"kind": "link", "target": target}:
@@ -185,56 +201,139 @@ def check_state(prefix, state):
                 or not isinstance(value, list) or len(value) != 2 or not all(type(n) is int for n in value)):
             raise ValueError("Invalid directory record: " + name)
         member(prefix, name)
+    for build, names in inventories(files).items():
+        target = "lib/mognitio/versions/" + build
+        if "payload.json" not in names or "identity.json" not in names:
+            raise ValueError("Missing ownership of payload metadata: " + target)
+        if state["schema"] == 2 or target in directories or (build == state["build"] and state["version"] == "2.0.0"):
+            if any(str(Path(target) / parent) not in directories for name in names for parent in Path(name).parents):
+                raise ValueError("Missing parent directory ownership: " + target)
 
-def verify_owned(prefix, state):
+def verify_owned(prefix, state, *, removing=False):
+    # Preflight the entire installation before unlinking anything. A retry
+    # may skip absent entries, never a replacement at a recorded path.
     for name, expected in state.get("directories", {}).items():
         path = member(prefix, name)
-        if path.is_symlink() or not path.is_dir() or directory_id(path) != expected:
-            raise ValueError("Owned payload directory changed: " + name)
+        if removing and not present(path):
+            continue
+        check_directory(path, expected)
     for name, expected in state["files"].items():
-        if not matches(member(prefix, name), expected):
+        path = member(prefix, name)
+        if removing and not present(path):
+            continue
+        if not matches(path, expected):
             raise ValueError("Owned contents changed: " + name)
-    # Validate the old generation's inventory too, before inheriting it.
-    target = "lib/mognitio/versions/" + state["build"]
-    manifest = load(member(prefix, target + "/payload.json"))
-    if (manifest["identity"]["build"] != state["build"] or manifest["identity"]["version"] != state["version"]
-            or any(f"{target}/{name}" not in state["files"] for name in manifest["files"])):
-        raise ValueError("Incomplete ownership record for the selected version")
+    for build, names in inventories(state["files"]).items():
+        target = "lib/mognitio/versions/" + build
+        path = member(prefix, target + "/payload.json")
+        if removing and not present(path) and state["schema"] == 2:
+            continue  # check_state verified the complete saved inventory.
+        manifest = load(path)
+        identity = manifest["identity"]
+        if (identity["build"] != build or names != set(manifest["files"]) | {"payload.json"}
+                or (build == state["build"] and identity["version"] != state["version"])):
+            raise ValueError("Incomplete ownership record: " + target)
+
+def inherited_directories(prefix, state):
+    # Old installers recorded only files. Pin the parents observed during a
+    # verified upgrade for later checks without acquiring the right to prune them.
+    directories = dict(state.get("directories", {}))
+    preserve = list(state.get("preserve", []))
+    for build, names in inventories(state["files"]).items():
+        target = "lib/mognitio/versions/" + build
+        if target in directories:
+            continue
+        preserve.append(target)
+        for name in names:
+            for parent in Path(name).parents:
+                key = str(Path(target) / parent)
+                directories[key] = directory_id(member(prefix, key))
+    return directories, preserve
 
 def directory_id(path):
     info = path.lstat()
     return [info.st_dev, info.st_ino]
 
-def staged_members(staged, target):
-    # Rename preserves directory identity. Identical bytes alone cannot prove
-    # that a pre-existing generation was placed by this transaction.
-    files, directories = {}, {}
-    for path in (staged, *staged.rglob("*")):
-        name = str(target / path.relative_to(staged))
-        if path.is_dir() and not path.is_symlink():
-            directories[name] = directory_id(path)
-        else:
-            files[name] = record(path)
-    return files, directories
+def prepare_workspace(management, source, journal):
+    # Use a single private directory for the payload and the atomic selector.
+    # Persist the empty directory identities and expected contents before the
+    # first file copy. A killed installer never has to find work by globbing.
+    target = Path("lib/mognitio") / journal["new"]
+    state = journal["state"]
+    with ExitStack() as empty:
+        work = Path(tempfile.mkdtemp(prefix=".staging-", dir=management))
+        empty.callback(work.rmdir)
+        link = work / "current"
+        link.symlink_to(journal["new"])
+        empty.callback(link.unlink)
+        journal["workspace"] = {"name": work.name, "id": directory_id(work), "link": directory_id(link)}
+        for path in (source, *sorted(source.rglob("*"))):
+            relative = path.relative_to(source)
+            name = str(target / relative)
+            if path.is_dir() and not path.is_symlink():
+                directory = work / "payload" / relative
+                directory.mkdir()
+                empty.callback(directory.rmdir)
+                state["directories"][name] = directory_id(directory)
+            else:
+                state["files"][name] = record(path)
+        state["inventoryDigest"] = inventory_digest(state)
+        write_json(management / "journal.json", journal)
+        empty.pop_all()  # The durable journal now owns all cleanup.
+    return work
 
-def pending_payload(prefix, target, state):
-    destination = member(prefix, target)
+def check_directory(path, expected):
+    if path.is_symlink() or not path.is_dir() or directory_id(path) != expected:
+        raise ValueError("Owned payload directory changed: " + str(path))
+
+def pending_payload(destination, target, state):
+    # The same directory identities apply on either side of the rename.
     if not present(destination):
         return []
-    if destination.is_symlink() or not destination.is_dir():
-        raise ValueError("Interrupted payload directory changed")
-    # A previous rollback may have removed some members already. Preflight
-    # every remaining entry before touching either the payload or launchers.
-    paths = []
+    check_directory(destination, state["directories"][target])
+    pending = []
     for path in (destination, *destination.rglob("*")):
-        name = str(path.relative_to(prefix))
-        if path.is_dir() and not path.is_symlink():
-            if state["directories"].get(name) != directory_id(path):
-                raise ValueError("Interrupted payload directory changed: " + name)
-        elif name not in state["files"] or not matches(path, state["files"][name]):
-            raise ValueError("Interrupted payload contents changed: " + name)
-        paths.append(path)
-    return sorted(paths, key=lambda path: len(path.parts), reverse=True)
+        name = str(Path(target) / path.relative_to(destination))
+        if name in state["directories"]:
+            expected = state["directories"][name]
+            check_directory(path, expected)
+        else:
+            expected = state["files"].get(name)
+            if expected is None or not matches(path, expected):
+                raise ValueError("Interrupted payload contents changed: " + str(path))
+        pending.append((path, expected))
+    return sorted(pending, key=lambda item: len(item[0].parts), reverse=True)
+
+def pending_workspace(management, entry, *, switching=False):
+    info = entry["workspace"]
+    if not re.fullmatch(r"[.]staging-[a-zA-Z0-9_-]+", info["name"]):
+        raise ValueError("Invalid transaction workspace")
+    work = management / info["name"]
+    if not present(work) and (entry["phase"] == "cleaned" or entry.get("cleaning") is True):
+        return []  # Cleanup completed before journal removal.
+    check_directory(work, info["id"])
+    if any(p.name not in ("current", "payload") for p in work.iterdir()):
+        raise ValueError("Unrecognized transaction contents: " + str(work))
+    pending = pending_payload(work / "payload", "lib/mognitio/" + entry["new"], entry["state"])
+    link = work / "current"
+    if switching and (pending or not present(link)):
+        raise ValueError("Expected only the temporary selector before switching")
+    if present(link):
+        if directory_id(link) != info["link"] or not matches(link, entry["state"]["files"][SELECTOR]):
+            raise ValueError("Temporary selector changed: " + str(link))
+        pending.append((link, entry["state"]["files"][SELECTOR]))
+    pending.append((work, info["id"]))
+    return pending
+
+def cleanup(pending):
+    for path, expected in pending:
+        if isinstance(expected, list):
+            check_directory(path, expected)
+            path.rmdir()
+        elif matches(path, expected):
+            path.unlink()
+        else:
+            raise ValueError("Interrupted payload changed during recovery: " + str(path))
 
 def commit_state(path, journal):
     after = file_record(json_bytes(journal["state"]), 0o600)
@@ -258,13 +357,14 @@ def recover(management):
     selected = os.readlink(current) if current.is_symlink() else None
     prefix = management.parent.parent
     state_file = management / "install-state.json"
-    if "priorState" not in entry:
-        raise ValueError("Missing prior ownership evidence. Recover with the original installer.")
+    if "priorState" not in entry or "workspace" not in entry:
+        raise ValueError("Missing transaction ownership evidence. Recover with the original installer.")
     state = entry["state"]
     check_state(prefix, state)
     if (entry["new"] != "versions/" + state["build"] or set(entry["previous"]) != set(ENTRIES)
             or entry["phase"] not in ("prepared", "entries", "switched", "cleaned")):
         raise ValueError("Inconsistent transaction journal")
+    work = pending_workspace(management, entry)
     if selected == entry["new"]:
         verify_owned(prefix, state)
         identity = verify_payload(member(management, selected))
@@ -274,7 +374,8 @@ def recover(management):
     elif selected == entry["old"] and entry["phase"] in ("prepared", "entries"):
         if not state_matches(state_file, entry["priorState"]):
             raise ValueError("Ownership record changed during installation")
-        payload = pending_payload(prefix, "lib/mognitio/" + entry["new"], state)
+        target = "lib/mognitio/" + entry["new"]
+        payload = pending_payload(member(prefix, target), target, state)
         # Validate every entry before any rollback; keep the journal on conflict.
         rollback = []
         for name, previous in entry["previous"].items():
@@ -296,16 +397,15 @@ def recover(management):
                 path.unlink()
             else:
                 atomic_file(path, base64.b64decode(previous["bytes"], validate=True), previous["mode"])
-        for path in payload:
-            name = str(path.relative_to(prefix))
-            if name in state["directories"] and directory_id(path) == state["directories"][name]:
-                path.rmdir()
-            elif name in state["files"] and matches(path, state["files"][name]):
-                path.unlink()
-            else:
-                raise ValueError("Interrupted payload changed during recovery: " + name)
+        cleanup(payload)
     else:
         raise ValueError("Interrupted transaction has an unknown current selector")
+    if entry["phase"] != "cleaned" and not entry.get("cleaning"):
+        # Only a cleanup that has actually started may resume without its
+        # workspace. A missing workspace before this point is a conflict.
+        entry["cleaning"] = True
+        write_json(journal, entry)
+    cleanup(work)
     journal.unlink()
     TRANSACTION_STARTED = False
 
@@ -314,46 +414,52 @@ def fault(stage):
         raise RuntimeError("Injected interruption at " + stage)
 
 def uninstall(prefix, management, state, prior):
-    global TRANSACTION_STARTED
     if not state:
         raise ValueError("Ownership record is missing")
-    retained = []
-    late = {"lib/mognitio/uninstall.sh", "lib/mognitio/install.py"}
-    for name, value in state["files"].items():
-        if name in late:
-            continue
+    try:
+        verify_owned(prefix, state, removing=True)
+    except ValueError as error:
+        print("Uninstall stopped, retained installation: " + str(error), file=sys.stderr)
+        return 2
+
+    state_file = management / "install-state.json"
+    late = ("lib/mognitio/install.py", "lib/mognitio/uninstall.sh")
+    def remove(name):
+        global TRANSACTION_STARTED
         path = member(prefix, name)
-        if not present(path):
-            continue
-        if matches(path, value):
+        if present(path):
+            if not matches(path, state["files"][name]):
+                raise ValueError("Retained modified file: " + name)
             TRANSACTION_STARTED = True
             path.unlink()
-        else:
-            retained.append(name)
-    if retained:
-        print("Retained modified files: " + ", ".join(retained), file=sys.stderr)
-        return 2
-    for name in late:
-        path = member(prefix, name)
-        if present(path) and not matches(path, state["files"][name]):
-            print("Retained modified management file: " + name, file=sys.stderr)
-            return 2
-    state_file = management / "install-state.json"
+
+    for name in state["files"]:
+        if name not in late:
+            remove(name)
+    # Keep the retry command and metadata until all payload cleanup succeeds.
+    preserve = state.get("preserve", [])
+    for name, expected in sorted(state.get("directories", {}).items(), reverse=True):
+        if any(name == root or name.startswith(root + "/") for root in preserve):
+            continue
+        directory = member(prefix, name)
+        if not present(directory):
+            continue
+        check_directory(directory, expected)
+        try:
+            directory.rmdir()
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise  # Keep unrelated user content in nonempty directories.
     if not matches(state_file, prior):
         raise ValueError("Ownership record changed during uninstall")
     for name in late:
-        member(prefix, name).unlink(missing_ok=True)
+        remove(name)
     state_file.unlink()
-    # Older records contain no directory ownership. Never infer it by
-    # walking the prefix, even for empty directories.
-    for name, expected in sorted(state.get("directories", {}).items(), reverse=True):
-        directory = member(prefix, name)
-        if directory.is_dir() and not directory.is_symlink() and directory_id(directory) == expected:
-            try:
-                directory.rmdir()
-            except OSError:
-                pass  # Retain directories with user content.
     print("Mognitio uninstalled; unrelated files were retained.")
+    for name in preserve:
+        if present(member(prefix, name)):
+            print("Retained legacy directory: " + str(prefix / name))
+            print("To reinstall an older release, use a fresh --prefix.")
     return 0
 
 def run(args):
@@ -412,13 +518,13 @@ def run(args):
         target = "versions/" + identity["build"]
         destination = member(management, target)
         owned = {}
-        directories = {}
+        directories, preserve = {}, []
         if state is not None:
             if version_tuple(identity["version"]) < version_tuple(state["version"]):
                 raise ValueError("Downgrades are not supported")
             owned = dict(state["files"])
-            directories = dict(state.get("directories", {}))
             verify_owned(prefix, state)
+            directories, preserve = inherited_directories(prefix, state)
             if identity["version"] == state["version"]:
                 if identity["build"] != state["build"]:
                     raise ValueError("The same version has different build contents")
@@ -451,32 +557,32 @@ def run(args):
         current = management / "current"
         old = os.readlink(current) if current.is_symlink() else None
         destination.parent.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".staging-", dir=management) as temp:
-            staged = Path(temp) / "payload"
-            shutil.copytree(bundle / "payload", staged)
+        owned.update({name: file_record(data, mode) for name, (data, mode) in entries.items()})
+        owned[SELECTOR] = {"kind": "link", "target": target}
+        new = {"schema": 2, "prefix": str(prefix), "version": identity["version"],
+               "build": identity["build"], "files": owned, "directories": directories, "preserve": preserve}
+        journal = {"phase": "prepared", "old": old, "new": target, "state": new,
+                   "priorState": prior, "previous": previous}
+        work = prepare_workspace(management, bundle / "payload", journal)
+        TRANSACTION_STARTED = True
+        staged = work / "payload"
+        try:
+            shutil.copytree(bundle / "payload", staged, dirs_exist_ok=True)
             if verify_payload(staged) != identity:
                 raise ValueError("Staged payload changed")
             if identity.get("schema") != 2:
                 subprocess.run([staged / "bin/mgn", "--version"], check=True, capture_output=True, timeout=10)
-            files, created = staged_members(staged, destination.relative_to(prefix))
-            if present(destination) or not state_matches(state_file, prior):
-                raise ValueError("Installation destination or ownership changed during staging")
-            if state is not None:
-                verify_owned(prefix, state)
-            owned.update(files)
-            owned.update({name: file_record(data, mode) for name, (data, mode) in entries.items()})
-            owned[SELECTOR] = {"kind": "link", "target": target}
-            directories.update(created)
-            new = {"schema": 1, "prefix": str(prefix), "version": identity["version"],
-                   "build": identity["build"], "files": owned, "directories": directories}
-            journal = {"phase": "prepared", "old": old, "new": target, "state": new,
-                       "priorState": prior, "previous": previous}
-            write_json(management / "journal.json", journal)
-            TRANSACTION_STARTED = True
-            fault("prepared")
-            if present(destination):
-                raise ValueError("Payload destination appeared before placement")
-            staged.rename(destination)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            recover(management)
+            raise
+        if state is not None:
+            verify_owned(prefix, state)
+        fault("prepared")
+        if present(destination) or not state_matches(state_file, prior):
+            raise ValueError("Installation destination or ownership changed during staging")
+        check_directory(work, journal["workspace"]["id"])
+        check_directory(staged, new["directories"][str(destination.relative_to(prefix))])
+        staged.rename(destination)
         fault("placed")
         (prefix / "bin").mkdir(exist_ok=True)
         for name, (data, mode) in entries.items():
@@ -490,13 +596,16 @@ def run(args):
         if (not state_matches(state_file, prior)
                 or not state_matches(current, state["files"][SELECTOR] if state else None)):
             raise ValueError("Ownership or selector changed before switching")
-        switch(current, target)
+        pending_workspace(management, journal, switching=True)
+        (work / "current").replace(current)
         journal["phase"] = "switched"
         write_json(management / "journal.json", journal)
         fault("switched")
+        verify_owned(prefix, new)
         commit_state(state_file, journal)
         journal["phase"] = "cleaned"
         write_json(management / "journal.json", journal)
+        cleanup(pending_workspace(management, journal))
         fault("cleaned")
         (management / "journal.json").unlink()
         # Retain old generations; live sessions may still need their runtime.

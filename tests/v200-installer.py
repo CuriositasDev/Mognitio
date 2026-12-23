@@ -4,10 +4,33 @@ import argparse
 import json
 import os
 import shutil
+import signal
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+
+# Stop the isolated child inside the real filesystem operation. Unlike
+# exception injection, SIGKILL cannot run finally blocks or context managers.
+KILL_AT_OPERATION = """
+import os, runpy, signal, sys
+stage = sys.argv[1]
+sys.argv = sys.argv[2:]
+def interrupt(event, args):
+    if event == "os.rename":
+        dest = os.fsdecode(args[1])
+        if ((stage == "prepared" and "/lib/mognitio/versions/" in dest)
+                or (stage == "entries" and dest.endswith("/lib/mognitio/current"))):
+            os.kill(os.getpid(), signal.SIGKILL)
+    if stage == "recovered" and event == "os.remove" and os.fsdecode(args[0]).endswith("/lib/mognitio/journal.json"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    if stage == "removing" and event == "os.rmdir" and "/lib/mognitio/versions/" in os.fsdecode(args[0]):
+        os.kill(os.getpid(), signal.SIGKILL)
+sys.addaudithook(interrupt)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 class InstallerTests(unittest.TestCase):
@@ -31,6 +54,16 @@ class InstallerTests(unittest.TestCase):
         run = subprocess.run(command, env=env, capture_output=True, timeout=60)
         self.assertEqual(run.returncode, code, (run.stdout, run.stderr))
         return run
+
+    def interrupt(self, stage):
+        env = os.environ.copy()
+        env.pop("MOGNITIO_INSTALL_FAULT", None)
+        command = [sys.executable, "-IB", "-c", KILL_AT_OPERATION, stage,
+                   bundle / "install.py", "--prefix", self.prefix]
+        if stage == "removing":
+            command.append("--uninstall")
+        run = subprocess.run(command, env=env, capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, -signal.SIGKILL, (run.stdout, run.stderr))
 
     def versions(self, version):
         for tool, title in (("mgn", "Mognitio"), ("mognitio-lsp", "mognitio-lsp")):
@@ -175,6 +208,93 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(extra.is_dir())
         self.assertEqual(list((self.management / "versions").iterdir()), [])
 
+    def test_uninstall_preflights_replaced_parents_in_all_generations(self):
+        self.install(previous)
+        legacy = (self.management / "current").resolve()
+        self.install(bundle)
+        selected = (self.management / "current").resolve()
+        state = self.management / "install-state.json"
+        original = state.read_bytes()
+        for index, path in enumerate((selected, selected / "catalog", selected / "tools/lsp", legacy)):
+            with self.subTest(path=path):
+                saved = self.prefix / "saved"
+                path.rename(saved)
+                shutil.copytree(saved, path)
+                files = {p: p.stat() for p in path.rglob("*") if p.is_file()}
+                self.assertTrue(files)
+                self.install(bundle, code=1)
+                refused = self.install(bundle, uninstall=True, code=2)
+                self.assertIn(os.fsencode(path), refused.stderr)
+                self.assertEqual(state.read_bytes(), original)
+                self.assertTrue((self.management / "uninstall.sh").is_file())
+                for file, before in files.items():
+                    self.assertTrue(os.path.samestat(file.stat(), before))
+                    self.assertEqual(file.read_bytes(), (saved / file.relative_to(path)).read_bytes())
+                path.rename(self.prefix / f"copy-{index}")
+                saved.rename(path)
+        self.install(bundle, uninstall=True)
+
+    def test_uninstall_preserves_incomplete_inventory_and_retry_command(self):
+        self.install(previous)
+        legacy = (self.management / "current").resolve()
+        self.install(bundle)
+        selected = (self.management / "current").resolve()
+        state = self.management / "install-state.json"
+        original = state.read_bytes()
+        for section, path in (("files", selected / "NOTICES.txt"), ("files", legacy / "NOTICES.txt"),
+                              ("directories", selected / "tools/lsp")):
+            with self.subTest(path=path):
+                damaged = json.loads(original)
+                del damaged[section][str(path.relative_to(self.prefix))]
+                state.write_text(json.dumps(damaged))
+                self.install(bundle, code=1)
+                self.install(bundle, uninstall=True, code=1)
+                self.assertEqual(json.loads(state.read_bytes()), damaged)
+                self.assertTrue(path.exists())
+                self.assertTrue((self.management / "uninstall.sh").is_file())
+                self.versions("2.0.0")
+        state.write_bytes(original)
+        self.install(bundle, uninstall=True)
+        self.install(bundle)
+
+    def test_uninstall_resumes_after_manifest_removal(self):
+        self.install(bundle)
+        selected = (self.management / "current").resolve()
+        state = self.management / "install-state.json"
+        original = state.read_bytes()
+        self.interrupt("removing")
+        self.assertFalse((selected / "payload.json").exists())
+        self.assertEqual(state.read_bytes(), original)
+        damaged = json.loads(original)
+        del damaged["files"][str((selected / "NOTICES.txt").relative_to(self.prefix))]
+        state.write_text(json.dumps(damaged))
+        self.install(bundle, uninstall=True, code=1)
+        self.assertTrue(selected.is_dir())
+        state.write_bytes(original)
+        subprocess.run(["sh", self.management / "uninstall.sh"], check=True, capture_output=True, timeout=60)
+        self.assertFalse(state.exists())
+        self.assertFalse(selected.exists())
+        self.install(bundle)
+
+    def test_return_to_legacy_release_after_uninstall(self):
+        self.install(previous)
+        legacy = (self.management / "current").resolve()
+        self.install(bundle)
+        result = self.install(bundle, uninstall=True)
+        self.assertIn(os.fsencode(legacy), result.stdout)
+        self.assertIn(b"--prefix", result.stdout)
+        self.assertTrue(legacy.is_dir())
+        self.assertTrue(all(p.is_dir() and not p.is_symlink() for p in legacy.rglob("*")))
+        self.install(previous, code=1)
+        original = self.prefix
+        self.prefix = original.parent / "fresh"
+        self.install(previous)
+        self.versions("1.9.0")
+        self.prefix = original
+        legacy.rename(self.prefix / "preserved-empty-directories")
+        self.install(previous)
+        self.versions("1.9.0")
+
     def test_matching_unowned_payload_is_a_conflict(self):
         build = json.loads((bundle / "payload/identity.json").read_bytes())["build"]
         dest = self.management / "versions" / build
@@ -187,6 +307,83 @@ class InstallerTests(unittest.TestCase):
         for item in (bundle / "payload").rglob("*"):
             if item.is_file():
                 self.assertEqual((dest / item.relative_to(bundle / "payload")).read_bytes(), item.read_bytes())
+
+    def test_kill_before_placement_or_switch_reclaims_only_this_workspace(self):
+        for stage in ("prepared", "entries"):
+            with self.subTest(stage=stage):
+                self.prefix = self.prefix.parent / stage
+                self.install(previous)
+                current = self.management / "current"
+                original = os.readlink(current)
+                user = self.management / ".staging-user"
+                user.mkdir()
+                (user / "keep").write_bytes(b"user")
+                unrelated = self.management / ".switch-user"
+                unrelated.symlink_to("missing")
+                self.interrupt(stage)
+                journal = self.management / "journal.json"
+                entry = json.loads(journal.read_bytes())
+                self.assertEqual(entry["phase"], stage)
+                self.assertEqual(os.readlink(current), original)
+                work = self.management / entry["workspace"]["name"]
+                self.assertTrue((work / "current").is_symlink())
+                self.assertEqual((work / "payload/payload.json").is_file(), stage == "prepared")
+                self.install(bundle)
+                self.assertFalse(journal.exists())
+                self.assertFalse(work.exists())
+                self.versions("2.0.0")
+                self.install(bundle, uninstall=True)
+                self.assertEqual(list(self.management.glob(".staging-*")), [user])
+                self.assertEqual(list(self.management.glob(".switch-*")), [unrelated])
+                self.assertEqual((user / "keep").read_bytes(), b"user")
+                self.assertEqual(os.readlink(unrelated), "missing")
+
+    def test_kill_after_rollback_cleanup_before_journal_removal(self):
+        self.interrupt("entries")
+        self.interrupt("recovered")
+        self.assertTrue((self.management / "journal.json").is_file())
+        self.assertFalse(list(self.management.glob(".staging-*")))
+        self.install(bundle)
+        self.assertFalse((self.management / "journal.json").exists())
+        self.versions("2.0.0")
+
+    def test_recovery_preserves_changed_workspace_and_journal(self):
+        for stage in ("prepared", "entries"):
+            with self.subTest(stage=stage):
+                self.prefix = self.prefix.parent / stage
+                self.interrupt(stage)
+                journal = self.management / "journal.json"
+                original = journal.read_bytes()
+                work = self.management / json.loads(original)["workspace"]["name"]
+                saved = self.prefix / "saved"
+                for path in (work, work / ("payload/NOTICES.txt" if stage == "prepared" else "current")):
+                    path.rename(saved)
+                    if path == work:
+                        self.install(bundle, code=2)
+                        self.assertEqual(journal.read_bytes(), original)
+                        self.assertTrue(saved.is_dir())
+                    if saved.is_symlink():
+                        path.symlink_to(os.readlink(saved))
+                    elif saved.is_dir():
+                        shutil.copytree(saved, path, symlinks=True)
+                    else:
+                        path.write_bytes(b"changed")
+                    before = path.lstat()
+                    self.install(bundle, code=2)
+                    self.assertTrue(os.path.samestat(before, path.lstat()))
+                    self.assertEqual(journal.read_bytes(), original)
+                    self.assertEqual((self.prefix / "bin/mgn").exists(), stage == "entries")
+                    path.rename(self.prefix / ("copy-" + path.name))
+                    saved.rename(path)
+                extra = work / "extra"
+                extra.write_bytes(b"user")
+                self.install(bundle, code=2)
+                self.assertEqual(extra.read_bytes(), b"user")
+                self.assertEqual(journal.read_bytes(), original)
+                extra.unlink()
+                self.install(bundle)
+                self.assertFalse(work.exists())
+                self.assertFalse(journal.exists())
 
     def test_interruption_around_payload_placement(self):
         for stage in ("prepared", "placed"):

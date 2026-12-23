@@ -126,11 +126,18 @@ hard links, with `/proc/self/fd` accessible. Each copied file receives its name
 only after its contents and permissions are complete.
 
 If the installer stops, retry with the same verified bundle after resolving
-any write or space limits. The installer checks `pending-write` for interrupted
-file replacements and `journal.json` for the installation in progress. Leave
-both records, temporary directories and links in place. If recovery encounters
-changed or unrecognized data, it keeps the conflicting items and exits with
-status 2. Use the original installer for journals from older versions.
+any write or space limits. Before creating a staging directory or selector,
+the installer records the intended operation in `pending-write`. It replaces
+that record only after writing a complete successor. Once the first
+`journal.json` is in place, the journal tracks the installation. Leave the
+records, temporary files, directories and links in place, even if recovery
+itself stops. Run the same command to resume.
+
+Recovery exits with status 2 on a conflict. Inspect the reported path. If
+you added an unrelated item inside the staging tree, move only that item
+intact to an unused location outside the prefix and retry. If ownership is
+unclear or a record has changed, preserve the prefix and use a fresh one.
+Use the original installer for pending records from older versions.
 
 Repeating the same verified version is a no-op. Downgrades and a different build
 of the same version are rejected. Previous generations remain available to

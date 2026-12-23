@@ -20,8 +20,37 @@ stage = sys.argv[1]
 sys.argv = sys.argv[2:]
 prefix = sys.argv[2]
 runtime = os.path.join(os.path.dirname(sys.argv[0]), "payload/runtime/compiler")
-journal = prefix + "/lib/mognitio/journal.json"
+management = prefix + "/lib/mognitio/"
+journal = management + "journal.json"
+marker = management + "pending-write"
 copying = False
+if stage.startswith("limit-"):
+    size = int(stage.split("-")[1])
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+    print("write limit applied", flush=True)
+
+# Audit hooks run before an operation. Wrap successful syscalls as well to
+# stop in the gap between filesystem creation and recording its identity.
+def stop_after(operation, index, action):
+    def call(*args, **kwargs):
+        result = operation(*args, **kwargs)
+        path = os.fsdecode(args[index])
+        base = management + ".staging-"
+        if path.startswith(base):
+            name = path[len(base):].partition("/")[2] or "."
+            if stage == action + name:
+                os.kill(os.getpid(), signal.SIGKILL)
+        if stage == "after-checkpoint" and action == "replace:" and path == marker:
+            os.kill(os.getpid(), signal.SIGKILL)
+        return result
+    return call
+
+os.mkdir = stop_after(os.mkdir, 0, "created:")
+os.symlink = stop_after(os.symlink, 1, "created:")
+os.rmdir = stop_after(os.rmdir, 0, "removed:")
+os.replace = stop_after(os.replace, 1, "replace:")
+
 def interrupt(event, args):
     global copying
     if event == "open" and args[0] == runtime and os.path.isfile(journal):
@@ -46,6 +75,10 @@ def interrupt(event, args):
         os.kill(os.getpid(), signal.SIGKILL)
     if event == "os.rename":
         dest = os.fsdecode(args[1])
+        if (stage == "before-checkpoint" and dest == marker
+                and any(os.path.islink(management + name + "/current")
+                        for name in os.listdir(management) if name.startswith(".staging-"))):
+            os.kill(os.getpid(), signal.SIGKILL)
         if (dest == prefix + "/" + stage
                 or (stage == "prepared" and "/lib/mognitio/versions/" in dest)
                 or (stage == "entries" and dest.endswith("/lib/mognitio/current"))):
@@ -89,8 +122,10 @@ class InstallerTests(unittest.TestCase):
         if stage == "removing":
             command.append("--uninstall")
         run = subprocess.run(command, env=env, capture_output=True, timeout=60)
-        if stage == "short-write":
+        if stage == "short-write" or stage.startswith("limit-"):
             self.assertIn(b"write limit applied", run.stdout)
+            if stage.startswith("limit-"):
+                self.assertIn(b"Errno 27", run.stderr)
             self.assertIn(run.returncode, (1, 2), (run.stdout, run.stderr))
         else:
             self.assertEqual(run.returncode, -signal.SIGKILL, (run.stdout, run.stderr))
@@ -388,6 +423,137 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(self.residue(), unrelated)
                 self.assertEqual(user.read_bytes(), b"user")
                 self.assertEqual(os.readlink(link), "missing")
+
+    def test_setup_crashes_and_write_limits_preserve_upgrade(self):
+        stages = ("created:.", "created:current", "created:payload", "created:payload/tools/lsp",
+                  "limit-128", "limit-512", "limit-1024", "limit-2048",
+                  "before-checkpoint", "after-checkpoint")
+        for index, stage in enumerate(stages):
+            with self.subTest(stage=stage):
+                self.prefix = self.prefix.parent / f"setup-{index}"
+                self.install(previous)
+                current = os.readlink(self.management / "current")
+                state = self.management / "install-state.json"
+                before = state.read_bytes()
+                user = self.management / "pending-write.tmp-user"
+                user.write_bytes(b"user")
+                unrelated = self.residue()
+                self.interrupt(stage)
+                self.assertEqual(os.readlink(self.management / "current"), current)
+                self.assertEqual(state.read_bytes(), before)
+                self.versions("1.9.0")
+                self.install(bundle)
+                self.assertEqual(self.residue(), unrelated)
+                self.install(bundle)
+                self.versions("2.0.0")
+                self.install(bundle, uninstall=True)
+                self.assertEqual(self.residue(), unrelated)
+                self.assertEqual(user.read_bytes(), b"user")
+
+    def test_fresh_setup_can_resume_after_creation(self):
+        for index, stage in enumerate(("created:.", "created:current")):
+            with self.subTest(stage=stage):
+                self.prefix = self.prefix.parent / f"fresh-{index}"
+                self.interrupt(stage)
+                self.install(bundle)
+                self.versions("2.0.0")
+                self.install(bundle, uninstall=True)
+                self.assertFalse(self.residue())
+
+    def test_interrupted_setup_cleanup_can_resume_or_uninstall(self):
+        for index, stage in enumerate(("created:payload/tools/lsp", "before-checkpoint", "limit-1024")):
+            with self.subTest(stage=stage):
+                self.prefix = self.prefix.parent / f"cleanup-{index}"
+                self.install(previous)
+                self.interrupt(stage)
+                if stage.startswith("created:"):
+                    self.interrupt("removed:payload/tools/lsp")
+                    self.interrupt("removed:payload")
+                if not stage.startswith("limit-"):
+                    self.interrupt("removed:.")
+                self.versions("1.9.0")
+                self.install(bundle, uninstall=True)
+                self.assertFalse(self.residue())
+                self.assertFalse((self.management / "install-state.json").exists())
+
+    def test_unconfirmed_entry_conflicts_preserve_entire_tree(self):
+        for index, name in enumerate((".", "current", "payload", "payload/tools/lsp")):
+            with self.subTest(name=name):
+                self.prefix = self.prefix.parent / f"conflict-{index}"
+                self.interrupt("created:" + name)
+                marker = self.management / "pending-write"
+                before = marker.read_bytes()
+                work, = self.management.glob(".staging-*")
+                path = work / name
+                if path.is_symlink():
+                    path.unlink()
+                    path.symlink_to("missing-user-target")
+                else:
+                    (path / "extra").write_bytes(b"user")
+                paths = {p: p.lstat() for p in (work, *work.rglob("*"))}
+                self.install(bundle, code=2)
+                self.install(bundle, uninstall=True, code=2)
+                self.assertEqual(before, marker.read_bytes())
+                for item, info in paths.items():
+                    self.assertTrue(os.path.samestat(info, item.lstat()))
+                if name == "current":
+                    self.assertEqual(os.readlink(path), "missing-user-target")
+                else:
+                    self.assertEqual((path / "extra").read_bytes(), b"user")
+
+    def test_pending_creation_checks_private_mode_and_actual_parent(self):
+        self.interrupt("created:payload/tools/lsp")
+        work, = self.management.glob(".staging-*")
+        parent = work / "payload/tools"
+        path = parent / "lsp"
+        path.chmod(0o755)
+        self.install(bundle, code=2)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o755)
+        path.chmod(0o700)
+        saved = self.prefix / "saved"
+        parent.rename(saved)
+        parent.mkdir(mode=0o700)
+        path.mkdir(mode=0o700)
+        self.install(bundle, code=2)
+        self.assertTrue(path.is_dir())
+        self.assertTrue((saved / "lsp").is_dir())
+        parent.rename(self.prefix / "other")
+        saved.rename(parent)
+        self.install(bundle)
+        self.assertFalse(self.residue())
+
+    def test_uncommitted_checkpoint_requires_intact_record_and_confirmed_id(self):
+        self.interrupt("before-checkpoint")
+        work, = self.management.glob(".staging-*")
+        marker = self.management / "pending-write"
+        before = marker.read_bytes()
+        successor, = self.management.glob("pending-write.tmp-*")
+        saved = successor.read_bytes()
+        moved = self.prefix / "moved"
+        successor.rename(moved)
+        shutil.copy2(moved, successor)
+        copied = successor.stat()
+        self.install(bundle, code=2)
+        self.assertTrue(os.path.samestat(copied, successor.stat()))
+        successor.unlink()
+        moved.rename(successor)
+        successor.write_bytes(saved[:-1])
+        self.install(bundle, code=2)
+        self.assertEqual(successor.read_bytes(), saved[:-1])
+        successor.write_bytes(saved)
+        link = work / "current"
+        original = self.prefix / "saved"
+        link.rename(original)
+        link.symlink_to(os.readlink(original))
+        replaced = link.lstat()
+        self.install(bundle, code=2)
+        self.assertTrue(os.path.samestat(replaced, link.lstat()))
+        self.assertEqual(before, marker.read_bytes())
+        self.assertEqual(saved, successor.read_bytes())
+        link.unlink()
+        original.rename(link)
+        self.install(bundle)
+        self.assertFalse(self.residue())
 
     def test_pending_write_refuses_modified_or_replaced_file(self):
         for stage in ("lib/mognitio/journal.json", "bin/mgn", "lib/mognitio/install-state.json"):

@@ -133,11 +133,18 @@ that record only after writing a complete successor. Once the first
 records, temporary files, directories and links in place, even if recovery
 itself stops. Run the same command to resume.
 
-Recovery exits with status 2 on a conflict. Inspect the reported path. If
-you added an unrelated item inside the staging tree, move only that item
+Recovery exits with status 2 on a conflict. Inspect the reported path.
+If a successor named `pending-write.tmp-<token>` identifies an interrupted
+operation but `pending-write` is missing, both installation and removal stop.
+Keep the successor and staging directory intact. If you moved the original
+record aside, return that exact file to the reported path and retry. Never
+rename a successor into place or reconstruct a record from its contents.
+
+If you added an unrelated item inside the staging tree, move only that item
 intact to an unused location outside the prefix and retry. If ownership is
-unclear or a record has changed, preserve the prefix and use a fresh one.
-Use the original installer for pending records from older versions.
+unclear, a record has changed or the original file is lost, preserve the
+prefix and use a fresh one. Use the older installer only for a record
+identified as a legacy format.
 
 Repeating the same verified version is a no-op. Downgrades and a different build
 of the same version are rejected. Previous generations remain available to

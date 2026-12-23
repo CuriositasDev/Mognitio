@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check selector ownership and repeat installs with real offline bundles."""
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -522,6 +523,104 @@ class InstallerTests(unittest.TestCase):
         self.install(bundle)
         self.assertFalse(self.residue())
 
+    def test_missing_checkpoint_prevents_upgrade_and_direct_removal(self):
+        for remove in (False, True):
+            with self.subTest(remove=remove):
+                self.prefix = self.prefix.parent / f"missing {remove}"
+                self.install(previous)
+                current = self.management / "current"
+                target = os.readlink(current)
+                state = self.management / "install-state.json"
+                before = state.read_bytes()
+                self.interrupt("before-checkpoint")
+                marker = self.management / "pending-write"
+                successor, = self.management.glob("pending-write.tmp-*")
+                work, = self.management.glob(".staging-*")
+                saved = self.prefix.parent / f"saved-{remove}"
+                marker.rename(saved)
+                snapshot = successor.read_bytes()
+                paths = {p: p.lstat() for p in (successor, work, work / "current", state, current)}
+                for _ in range(2):
+                    run = self.install(bundle, uninstall=remove, code=2)
+                    self.assertIn(b"Missing pending write record " + os.fsencode(marker), run.stderr)
+                    self.assertIn(os.fsencode(successor), run.stderr)
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(successor.read_bytes(), snapshot)
+                    self.assertEqual(state.read_bytes(), before)
+                    self.assertEqual(os.readlink(current), target)
+                    for path, info in paths.items():
+                        self.assertTrue(os.path.samestat(info, path.lstat()))
+                self.versions("1.9.0")
+                saved.rename(marker)
+                if not remove:
+                    self.install(bundle)
+                    self.versions("2.0.0")
+                self.install(bundle, uninstall=True)
+                self.assertFalse(self.residue())
+
+    def test_missing_checkpoint_keeps_changed_staging_directory(self):
+        self.interrupt("before-checkpoint")
+        marker = self.management / "pending-write"
+        successor, = self.management.glob("pending-write.tmp-*")
+        work, = self.management.glob(".staging-*")
+        marker.rename(self.prefix / "saved")
+        work.rename(self.prefix / "moved")
+        work.mkdir(mode=0o700)
+        user = work / "user"
+        user.write_bytes(b"keep")
+        run = self.install(bundle, code=2)
+        self.assertIn(os.fsencode(work), run.stderr)
+        self.assertIn(os.fsencode(successor), run.stderr)
+        self.assertEqual(user.read_bytes(), b"keep")
+        self.assertTrue(successor.exists())
+
+    def test_similar_names_and_unrelated_checkpoints_are_not_transactions(self):
+        self.interrupt("before-checkpoint")
+        source, = self.management.glob("pending-write.tmp-*")
+        # A real checkpoint from another prefix, even with a matching
+        # staging name, does not describe the new installation.
+        self.prefix = self.prefix.parent / "other"
+        self.management.mkdir(parents=True)
+        foreign = self.management / source.name
+        source.rename(foreign)
+        work = self.management / (".staging-" + foreign.name.split("tmp-")[1])
+        work.mkdir(mode=0o700)
+        plain, link, directory, pipe = [self.management / ("pending-write.tmp-" + c * 32)
+                                        for c in "abcd"]
+        plain.write_bytes(b"user\n")
+        plain.chmod(0o600)
+        link.symlink_to(foreign)
+        directory.mkdir()
+        os.mkfifo(pipe)
+        before = {p: p.lstat() for p in (foreign, work, plain, link, directory, pipe)}
+        self.install(bundle)
+        self.install(bundle)
+        self.install(bundle, uninstall=True)
+        for path, info in before.items():
+            self.assertTrue(os.path.samestat(info, path.lstat()))
+        self.assertEqual(plain.read_bytes(), b"user\n")
+
+    def test_checkpoint_diagnostics_distinguish_damage_and_legacy_format(self):
+        self.interrupt("before-checkpoint")
+        marker = self.management / "pending-write"
+        successor, = self.management.glob("pending-write.tmp-*")
+        raw = marker.read_bytes()
+        marker.write_bytes(raw[:-1])
+        run = self.install(bundle, code=2)
+        self.assertIn(b"checksum mismatch: " + os.fsencode(marker), run.stderr)
+        self.assertNotIn(b"original installer", run.stderr)
+        self.assertEqual(marker.read_bytes(), raw[:-1])
+        entry = json.loads(raw.partition(b" ")[2])
+        old = {k: entry[k] for k in ("id", "token", "staging", "destination", "parent")}
+        data = (json.dumps(old, sort_keys=True) + "\n").encode()
+        marker.write_bytes(hashlib.sha256(data).hexdigest().encode() + b" " + data)
+        run = self.install(bundle, code=2)
+        self.assertIn(b"original installer: " + os.fsencode(marker), run.stderr)
+        self.assertTrue(successor.is_file())
+        marker.write_bytes(raw)
+        self.install(bundle)
+        self.assertFalse(self.residue())
+
     def test_uncommitted_checkpoint_requires_intact_record_and_confirmed_id(self):
         self.interrupt("before-checkpoint")
         work, = self.management.glob(".staging-*")
@@ -533,12 +632,15 @@ class InstallerTests(unittest.TestCase):
         successor.rename(moved)
         shutil.copy2(moved, successor)
         copied = successor.stat()
-        self.install(bundle, code=2)
+        run = self.install(bundle, code=2)
+        self.assertIn(b"identity changed: " + os.fsencode(successor), run.stderr)
+        self.assertNotIn(b"original installer", run.stderr)
         self.assertTrue(os.path.samestat(copied, successor.stat()))
         successor.unlink()
         moved.rename(successor)
         successor.write_bytes(saved[:-1])
-        self.install(bundle, code=2)
+        run = self.install(bundle, code=2)
+        self.assertIn(b"checksum mismatch: " + os.fsencode(successor), run.stderr)
         self.assertEqual(successor.read_bytes(), saved[:-1])
         successor.write_bytes(saved)
         link = work / "current"
@@ -592,7 +694,9 @@ class InstallerTests(unittest.TestCase):
         saved = self.prefix / "saved"
         marker.rename(saved)
         shutil.copy2(saved, marker)
-        self.install(bundle, code=2)
+        run = self.install(bundle, code=2)
+        self.assertIn(b"identity changed: " + os.fsencode(marker), run.stderr)
+        self.assertNotIn(b"original installer", run.stderr)
         self.assertEqual(marker.read_bytes(), log)
         marker.rename(self.prefix / "copy")
         saved.rename(marker)

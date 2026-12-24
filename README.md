@@ -1,74 +1,209 @@
 # Mognitio
 
-Mognitio is a typed language with immutable data, persistent lists, explicit
-contracts and generic templates, and first-class functions with snapshot captures.
-The released 1.9 toolchain builds its CLI, test runner, and stdio language server
-around a native self-hosted compiler. Debian packages and offline bundles are
-built from the same fixed-point compiler. The [packaging guide](packaging/README.md)
-describes how to reproduce it. See the [1.9 verification record](verification/v1.9.0-release.md)
-for the native toolchain and its qualification history.
+**A typed language where dependencies, failures, and build artifacts are
+explicit — and verifiable.**
 
-The normal toolchain retains the 1.2.0 additions: compile-time integer parameters, checked fixed-width integers,
-Bits, immutable Bytes, explicit endian encoding, and transactional binary output.
-The 1.x releases use signed 64-bit ordinary integers. See the
-[implementation verification](verification/v1.2.0.md) and
-[binary emitter](examples/binary-emitter/README.md).
-Binary publication attempts unverified environments as well; certification
-refines failed-commit classification rather than enabling execution. See the
-[portability policy and evidence](verification/v1.2.0-publication-review.md).
-The static analyzer, stdio language server, build identities and Linux packaging
-remain part of the toolchain.
-The [2.0.0 build](packaging/README.md#build-200) starts with the verified
-RC.2 compiler. It adds arbitrary-precision ordinary integers, editor profile 1
-for the stable 0.2.1 extension and six read-only tools for saved projects via
-`mgn mcp <manifest>`. See the [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
-before moving a project from 1.x. Building a candidate does not publish it.
+Mognitio programs are built from immutable data and persistent lists.
+Functions are first-class values that capture snapshots, generic templates
+take explicit type arguments, and behaviour is attached to types through
+named contracts and witnesses that you import explicitly. Expected failures
+— I/O errors, invalid indexing, out-of-range slices — are `Result` values,
+not exceptions or hidden exit-status changes.
 
-The source-built 2.0.0-alpha candidate supports arbitrary-precision ordinary
-integers in the CLI, language server and test runner. See the
-[integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200-alpha),
-[alpha bootstrap instructions](packaging/README.md#build-the-200-alpha-candidate) and
-[verified candidate results](verification/v2.0.0-alpha.md).
+The toolchain is a native, self-hosted compiler for Linux amd64. It builds
+standalone ELF executables that need no compiler, source tree, libc, dynamic
+loader, or cache at runtime, and it ships with a test runner and a stdio
+language server. Builds publish through a temporary image with atomic
+replacement, protect inputs against output replacement (including through
+hardlinks and symlinks), and report an uncertain rename outcome instead of
+guessing.
 
-The compiler targets Linux amd64. Official Linux packages and installer bundles
-are published in [GitHub Releases](https://github.com/CuriositasDev/Mognitio/releases).
-Follow the [APT repository instructions](https://curiositasdev.github.io/apt/)
-for Ubuntu 24.04 and 26.04 amd64. The packaged toolchain includes its fixed runtime;
-a host SBCL installation is required only for source development.
-The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=mognitio.mognitio)
-is versioned independently. Use a client version whose compatibility table
-explicitly includes the installed server version;
-a compatible extension update is a separate project.
+## Design principles
 
-## Inherited version 1.5 capabilities
+Three principles govern the language's surface syntax and rules. They are
+applied together: simplicity never wins by sacrificing explicitness or the
+reader's understanding.
 
-The normal toolchain adds explicit
-`Std\Io\{inspectPath,FileIdentity,PathInfo,PathInfoError}` imports.
-`inspectPath` returns a path kind and an opaque identity without following the
-final symlink. Identities support same-type equality and ordinary value storage.
-The existing I/O enums and error records retain their shapes.
-See the [Lisp implementation record](verification/v1.5.0-lisp.md).
-The experimental 1.5 mgnc implementation adds complete project semantics shared
-by check and build, including nominal/generic types, captures, constraints and
-all required bodies. Build then selects the inherited native subset.
-Its [replacement seed](verification/v1.5.0-seed2.md) is frozen separately, with the
-original seed retained. See the [compiler implementation and validation record](verification/v1.5.0-compiler.md)
-for the fixed source/artifact identities. The corrected compiler, adopted formal
-budgets and all version 1.5 implementation stages are accepted.
+- **One canonical surface.** The surface syntax stays as simple as
+  possible, with no synonymous spellings for the same feature in the same
+  meaning. Whoever writes the code, it converges on the same form; there
+  are no alternative syntaxes or abbreviations that exist only for the
+  writer's preference. Simplicity must not force the reader to infer hidden
+  differences, though: where construction, use, failure, side effects,
+  control flow, or sharing differ in meaning, the type, syntax, or contract
+  keeps that difference readable.
+- **Explicit behavior.** The surface syntax is as explicit as possible and
+  carries no implicit behavior. Conversions, implementation choices, state
+  changes, failures, and control transfers are shown in the source and in
+  explicit contracts, so the reader never has to guess at hidden rules or
+  context-dependent meanings to fill in an omission. This does not expose
+  internal layout or compiler processing — user-visible meaning and
+  implementation detail stay separate.
+- **Orthogonal rules.** Exception rules are not added; orthogonality is
+  kept wherever possible. Operations with the same meaning share common
+  rules, independent concepts are not tied together by ad-hoc combination
+  restrictions, and differences are explained by a small number of
+  independent axes that remain visible in the source. Reducing the rule
+  count is not itself the goal, and different behaviors are never treated
+  as the same thing for convenience. Where an individual restriction is
+  necessary, its semantic reason, scope, and observable difference are
+  stated in the specification.
 
-## Start here
+## A taste of the language
 
-- [Examples](examples/): executable projects, including [multiple modules](examples/modules/).
-- [Test coverage](tests/README.md): current project cases and internal regression oracles.
-- [Release validation](verification/v1.9.0-release.md): native package qualification and distribution.
-- [Language tests](examples/testing/README.md): `@test`, `assert`, and `mgn test`.
+Contracts and witnesses, across modules
+([full example](examples/modules/)):
+
+```mgn
+namespace App\Domain;
+
+public type Page = product { content: String; };
+public contract Printable { text(self: Self): String; }
+public witness PagePrintable = Page implements Printable {
+    text(self: Self): String { self->content }
+}
+```
+
+```mgn
+namespace App;
+use App\Domain\{Page, Printable, PagePrintable, makePage};
+
+let main: Function(List<String>): Int = function(args: List<String>): Int {
+    let page: Page = makePage("Multiple modules");
+    let printable: Printable = Printable(page);
+    branch when {
+        printable->text() == "Multiple modules" => 0,
+        else => panic { "Unexpected page text" }
+    }
+};
+```
+
+I/O is ordinary imported functions returning `Result`
+([file converter example](examples/file-converter/)):
+
+```mgn
+use Std\Io\{IoError, readTextFile, writeTextFile, writeStdout, writeStderr};
+
+let convert: Function(String, String): Result<Unit, IoError> =
+    function(input: String, output: String): Result<Unit, IoError> {
+        let text: String = try readTextFile(input);
+        try writeTextFile(output, "# Converted\n" + text);
+        Result<Unit, IoError>::Ok(unit)
+    };
+```
+
+## Get started
+
+Official Linux packages and installer bundles are published in
+[GitHub Releases](https://github.com/CuriositasDev/Mognitio/releases), with
+an [APT repository](https://curiositasdev.github.io/apt/) for Ubuntu 24.04
+and 26.04 on amd64. The packaged toolchain includes its fixed runtime; a
+host SBCL installation is required only for source development. The
+[VS Code extension](https://marketplace.visualstudio.com/items?itemName=mognitio.mognitio)
+is versioned independently — use a client version whose compatibility
+table explicitly includes your installed server version.
+
+From a project directory (a `mognitio.toml` plus `src/`):
+
+```sh
+mgn run mognitio.toml
+mgn test mognitio.toml
+mgn build mognitio.toml -o app
+./app
+```
+
+Or run an example straight from a compiler checkout:
+
+```sh
+./bin/mgn run examples/modules/mognitio.toml
+./bin/mgn build examples/modules/mognitio.toml -o example
+./example
+```
+
+## Current status and limits
+
+- **Platform:** Linux amd64 (glibc 2.34+ for the compiler host).
+- **Current release:** 1.9, with signed 64-bit ordinary integers.
+  The 2.0 line — arbitrary-precision ordinary integers, editor profile 1,
+  and read-only project tools via `mgn mcp <manifest>` — is being prepared
+  from the verified RC.2 compiler (see the
+  [2.0.0 build guide](packaging/README.md#build-200)); building a candidate
+  does not publish it. See the [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
+  before moving a project from 1.x.
+- **Compatibility:** backward source compatibility is guaranteed within
+  each major version series from 1.0.0 onward; see the
+  [compatibility policy](COMPATIBILITY.md).
+- **Out of scope for now:** package registries, external dependencies, and
+  separate compilation.
+
+## Where to go next
+
+**Using the language**
+
+- [Examples](examples/): executable projects, including
+  [multiple modules](examples/modules/),
+  [collections](examples/collections/),
+  [contracts](examples/data-contract/), and
+  [results](examples/results/).
 - [File converter](examples/file-converter/README.md): arguments and text I/O.
-- [Directory converter](examples/directory-converter/README.md): explicit tree traversal.
-- [Previous release](verification/v1.8.0-release.md): the bootstrap and distribution baseline for 1.8.
+- [Directory converter](examples/directory-converter/README.md): explicit
+  tree traversal.
+- [Language tests](examples/testing/README.md): `@test`, `assert`, and
+  `mgn test`.
+- [Binary emitter](examples/binary-emitter/README.md): fixed-width integers,
+  `Bits`, `Bytes`, and transactional binary output.
+
+**Checking the claims**
+
+- [1.9 verification record](verification/v1.9.0-release.md): native package
+  qualification and distribution.
+- [Previous release](verification/v1.8.0-release.md): the bootstrap and
+  distribution baseline for 1.8.
 - [Verification commands](verification/README.md): reproduce the checks.
-- [Toolchain distribution](packaging/README.md): pinned builds, APT staging, and offline installation.
-- [Compatibility policy](COMPATIBILITY.md): backward compatibility within a major version.
+- [Test coverage](tests/README.md): current project cases and internal
+  regression oracles.
+- [Toolchain distribution](packaging/README.md): pinned builds, APT staging,
+  and offline installation.
+
+**Developing the compiler**
+
 - [Contributing](CONTRIBUTING.md): public contribution conventions.
+- [Compatibility policy](COMPATIBILITY.md): what may change, and when.
+
+## Release status and verification
+
+<details>
+<summary>Version history inherited by the current toolchain</summary>
+
+- **1.9** builds its CLI, test runner, and stdio language server around a
+  native self-hosted compiler; Debian packages and offline bundles come
+  from the same fixed-point compiler. See the
+  [1.9 verification record](verification/v1.9.0-release.md) and the
+  [packaging guide](packaging/README.md).
+- **1.5** added explicit
+  `Std\Io\{inspectPath, FileIdentity, PathInfo, PathInfoError}` imports:
+  `inspectPath` returns a path kind and an opaque identity without
+  following the final symlink. See the
+  [Lisp implementation record](verification/v1.5.0-lisp.md). The
+  experimental 1.5 mgnc implementation shares complete project semantics
+  between check and build; its
+  [replacement seed](verification/v1.5.0-seed2.md) is frozen separately and
+  the [compiler record](verification/v1.5.0-compiler.md) fixes the source
+  and artifact identities.
+- **1.2** added compile-time integer parameters, checked fixed-width
+  integers, `Bits`, immutable `Bytes`, explicit endian encoding, and
+  transactional binary output. Binary publication attempts unverified
+  environments as well; certification refines failed-commit classification
+  rather than enabling execution. See the
+  [implementation verification](verification/v1.2.0.md) and the
+  [portability policy and evidence](verification/v1.2.0-publication-review.md).
+- **2.0.0-alpha** (source-built candidate) supports arbitrary-precision
+  ordinary integers in the CLI, language server, and test runner. See the
+  [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200-alpha),
+  [alpha bootstrap instructions](packaging/README.md#build-the-200-alpha-candidate),
+  and [verified candidate results](verification/v2.0.0-alpha.md).
+
+</details>
 
 ## Requirements and commands
 

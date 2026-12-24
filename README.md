@@ -18,6 +18,25 @@ replacement, protect inputs against output replacement (including through
 hardlinks and symlinks), and report an uncertain rename outcome instead of
 guessing.
 
+Hello, World! in Mognitio:
+
+```mgn
+namespace App;
+
+use Std\Io\{IoError, writeStdout};
+
+let main: Function(List<String>): Int = function(args: List<String>): Int {
+    branch on writeStdout("Hello, World!\n") {
+        Result<Unit, IoError>::Ok => 0,
+        Result<Unit, IoError>::Err => 1,
+    }
+};
+```
+
+Even writing to standard output can fail, and that failure is an ordinary
+`Result` value: the program chooses its exit status explicitly instead of
+discarding the error.
+
 ## Design principles
 
 Three principles govern the language's surface syntax and rules. They are
@@ -76,20 +95,6 @@ let main: Function(List<String>): Int = function(args: List<String>): Int {
         else => panic { "Unexpected page text" }
     }
 };
-```
-
-I/O is ordinary imported functions returning `Result`
-([file converter example](examples/file-converter/)):
-
-```mgn
-use Std\Io\{IoError, readTextFile, writeTextFile, writeStdout, writeStderr};
-
-let convert: Function(String, String): Result<Unit, IoError> =
-    function(input: String, output: String): Result<Unit, IoError> {
-        let text: String = try readTextFile(input);
-        try writeTextFile(output, "# Converted\n" + text);
-        Result<Unit, IoError>::Ok(unit)
-    };
 ```
 
 ## Get started

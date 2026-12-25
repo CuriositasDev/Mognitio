@@ -70,8 +70,8 @@ reader's understanding.
 
 ## A taste of the language
 
-Contracts and witnesses, across modules
-([full example](examples/modules/)):
+In the [full example](examples/modules/), `src/Domain/page.mgn` defines the
+`Printable` contract and its `PagePrintable` witness.
 
 ```mgn
 namespace App\Domain;
@@ -81,7 +81,12 @@ public contract Printable { text(self: Self): String; }
 public witness PagePrintable = Page implements Printable {
     text(self: Self): String { self->content }
 }
+public let makePage: Function(String): Page = function(content: String): Page {
+    Page { content: content }
+};
 ```
+
+`src/modules.mgn` imports the contract and witness and uses them to check the page text.
 
 ```mgn
 namespace App;
@@ -127,14 +132,17 @@ Or run an example straight from a compiler checkout:
 
 ## Current status and limits
 
-- **Platform:** Linux amd64 (glibc 2.34+ for the compiler host).
-- **Current release:** 1.9, with signed 64-bit ordinary integers.
-  The 2.0 line — arbitrary-precision ordinary integers, editor profile 1,
-  and read-only project tools via `mgn mcp <manifest>` — is being prepared
-  from the verified RC.2 compiler (see the
-  [2.0.0 build guide](packaging/README.md#build-200)); building a candidate
-  does not publish it. See the [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
-  before moving a project from 1.x.
+- **Platform:** Linux amd64. Debian packages and offline bundles support
+  Ubuntu 24.04 and 26.04 on amd64. See
+  [host requirements](#requirements-and-commands) for their dependencies.
+- **Current release:** [2.0.0](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.0),
+  with arbitrary-precision ordinary integers, editor profile 1, and
+  read-only project tools via `mgn mcp <manifest>`. See the
+  [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
+  before moving a project from 1.x, and the
+  [2.0.0 build guide](packaging/README.md#build-200) to reproduce the toolchain.
+- **Previous release:** 1.9.0, with signed 64-bit ordinary integers. Its
+  [verification record](verification/v1.9.0-release.md) remains available.
 - **Compatibility:** backward source compatibility is guaranteed within
   each major version series from 1.0.0 onward; see the
   [compatibility policy](COMPATIBILITY.md).
@@ -160,10 +168,12 @@ Or run an example straight from a compiler checkout:
 
 **Checking the claims**
 
-- [1.9 verification record](verification/v1.9.0-release.md): native package
-  qualification and distribution.
-- [Previous release](verification/v1.8.0-release.md): the bootstrap and
-  distribution baseline for 1.8.
+- [Current release](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.0):
+  published 2.0.0 release and distribution artifacts.
+- [Previous release verification](verification/v1.9.0-release.md): native
+  package qualification and distribution for 1.9.0.
+- [1.8 verification record](verification/v1.8.0-release.md): the historical
+  bootstrap and distribution baseline for 1.8.
 - [Verification commands](verification/README.md): reproduce the checks.
 - [Test coverage](tests/README.md): current project cases and internal
   regression oracles.
@@ -212,8 +222,14 @@ Or run an example straight from a compiler checkout:
 
 ## Requirements and commands
 
-The compiler host is Linux amd64 with glibc 2.34+, SBCL, ASDF, UIOP, and SB-POSIX.
-No Quicklisp, external compiler, assembler, or linker is required.
+Packaged toolchains (both Debian packages and offline bundles) require Linux
+amd64 with CPython 3.12+, glibc 2.38+, libstdc++, and util-linux. They include
+their fixed runtime and do not require a host SBCL installation.
+
+Source development through the checkout launcher requires Linux amd64 with
+glibc 2.34+, SBCL, ASDF, UIOP, and SB-POSIX. No Quicklisp, external compiler,
+assembler, or linker is required for that launcher. Reproducing the packaged
+self-hosted toolchain uses the separate [build requirements](packaging/README.md#build-200).
 
 Add the compiler checkout's real `bin` directory to PATH. From the compiler
 repository root, this configures the current shell:

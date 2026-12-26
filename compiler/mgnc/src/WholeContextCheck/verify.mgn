@@ -1,0 +1,38 @@
+namespace Mgnc\WholeContextCheck;
+// Literal layout and opcode oracles are independent of the startup producer.
+use Mgnc\Data\{Diagnostic,Span,lookup};
+use Mgnc\Machine\{Code,Record};
+use Mgnc\WholeNativeData\{Native};
+use Mgnc\WholeChecks\{require};
+let same:Function(List<Int>,List<Int>):Bool=function(left:List<Int>,right:List<Int>):Bool{
+ branch when{left->length()!=right->length()=>{return false;},else=>unit};var i:Int=0;loop over(left as value:Int){branch on right->at(i){Result<Int,IndexError>::Ok(other:Int)=>{branch when{value!=other=>{return false;},else=>unit};},Result<Int,IndexError>::Err(error:IndexError)=>{return false;}};i=i+1;};true
+};
+let field:Function(Code,Int,Int,List<Int>,Int):Result<Unit,Diagnostic>=function(code:Code,at:Int,kind:Int,opcode:List<Int>,value:Int):Result<Unit,Diagnostic>{
+ let item:Record=try lookup<Record>(code->records,at);try require(item->kind==kind&&same(item->bytes,opcode)&&item->value==value,Span{start:0,end:0,line:1,column:1},"machine runtime context layout");Result<Unit,Diagnostic>::Ok(unit)
+};
+public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,code:Code):Result<Unit,Diagnostic>{
+ let span:Span=Span{start:0,end:0,line:1,column:1};var site:Int= -1;var testing:Bool=false;var index:Int=0;
+ // Startup always precedes the first runtime allocation and all procedure code.
+ loop while(index<code->records->count){let item:Record=try lookup<Record>(code->records,index);
+  branch when{item->kind==3&&item->value==32&&same(item->bytes,List<Int>[72,129,236])=>{testing=true;},else=>unit};
+  branch when{item->kind==5&&item->target==176=>{site=index;break;},else=>unit};index=index+1;
+ };
+ try require(plan->abiRevision==4&&site>=10,span,"machine runtime context membership");
+ let globals:Int=plan->globals->count;let modules:Int=plan->moduleCount;let base:Int=272+(globals+modules)*8;let used:Int=base+branch when{testing=>32,else=>0};
+ try require(globals>=0&&modules>=0&&272+globals*8<=2147483647&&used<=2147483648,span,"machine runtime context displacement range");
+ try field(code,site-10,4,List<Int>[72,184],9);try field(code,site-9,4,List<Int>[72,191],0);
+ try field(code,site-8,4,List<Int>[72,190],((used+4095)/4096)*4096);
+ try field(code,site-7,4,List<Int>[72,186],3);try field(code,site-6,4,List<Int>[73,186],34);try field(code,site-5,4,List<Int>[73,184],-1);try field(code,site-4,4,List<Int>[73,185],0);
+ try field(code,site-3,3,List<Int>[15,5,72,129,248],-4095);
+ let failed:Record=try lookup<Record>(code->records,site-2);try require(failed->kind==2&&same(failed->bytes,List<Int>[15,131]),span,"machine context acquisition failure guard");
+ try field(code,site-1,3,List<Int>[73,137,199,77,137,167],216);
+ let revision:Record=try lookup<Record>(code->records,site);try require(same(revision->bytes,List<Int>[72,184]),span,"machine runtime ABI load");
+ try field(code,site+1,3,List<Int>[72,139,128],0);try field(code,site+2,3,List<Int>[72,129,248],4);
+ let mismatch:Record=try lookup<Record>(code->records,site+3);try require(mismatch->kind==2&&mismatch->target==2&&same(mismatch->bytes,List<Int>[15,133]),span,"machine runtime ABI guard");
+ try field(code,site+12,3,List<Int>[73,141,135],272);try field(code,site+13,3,List<Int>[73,137,135],128);
+ try field(code,site+14,4,List<Int>[72,184],globals);try field(code,site+15,3,List<Int>[73,137,135],136);
+ try field(code,site+18,3,List<Int>[73,141,135],272+globals*8);try field(code,site+19,3,List<Int>[73,137,135],200);
+ try field(code,site+20,4,List<Int>[72,184],modules);try field(code,site+21,3,List<Int>[73,137,135],208);
+ branch when{testing=>{var word:Int=0;loop while(word<4){try field(code,site+36+word*2,3,List<Int>[72,139,132,36],word*8);try field(code,site+37+word*2,3,List<Int>[73,137,135],base+word*8);word=word+1;};},else=>unit};
+ Result<Unit,Diagnostic>::Ok(unit)
+};

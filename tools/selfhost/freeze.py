@@ -113,11 +113,14 @@ def freeze(root, destination, receipt, target="linux-amd64", mode="development")
             raise ValueError("VERSION must be a plain release version")
         if mode == "release":
             lock = json.loads((staged / "packaging/release-seed.json").read_bytes())
-            if (version != "2.0.0" or version != lock["candidate"] or lock["version"] != "2.0.0-rc.2"
-                    or lock["schema"] != 1 or lock["receipt"]["schema"] != 1):
-                raise ValueError("Expected the 2.0.0 release lock and its RC.2 producer")
+            if (version != "2.0.1" or version != lock["candidate"] or lock["version"] != "2.0.0"
+                    or lock["schema"] != 2 or lock["receipt"]["schema"] != 1):
+                raise ValueError("Expected the 2.0.1 release lock and its formal 2.0.0 producer")
             if not (staged / "LICENSE").is_file() or json.loads(receipt.read_bytes()) != lock["receipt"]:
                 raise ValueError("Missing license or unexpected release receipt")
+            # Regenerate in check-only mode before fixing the candidate identity.
+            subprocess.run(["python3", "-IB", "tools/selfhost/emit_integer.py", "--check"],
+                           cwd=staged, check=True)
             qualified_seed = {key: lock["receipt"][key] for key in seed}
         elif mode in ("alpha", "beta", "beta-development", "rc"):
             channel = mode.split("-")[0]

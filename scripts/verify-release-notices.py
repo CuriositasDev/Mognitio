@@ -7,7 +7,7 @@ from pathlib import Path
 import stat
 
 ROOT = Path(__file__).resolve().parent.parent
-LICENSE_URL = "https://github.com/CuriositasDev/Mognitio/blob/v2.0.0/LICENSE"
+LICENSE_URL = "https://github.com/CuriositasDev/Mognitio/blob/v{version}/LICENSE"
 COPYRIGHT = "Copyright (c) 2026 CuriositasDev"
 # Whitespace-normalized SHA-256 of the approved complete MIT license.
 LICENSE_SHA256 = "87e95d991f3c0250c4d0eb7cb63e771b37b81df2bb490faf3749195275af9f83"
@@ -37,10 +37,13 @@ def source_notices(source):
 
 def verify_release(source, release):
     source_notices(source)
-    if (release.get("isDraft") is not True or release.get("tagName") != "v2.0.0"):
-        raise ValueError("Expected the v2.0.0 draft release")
+    version = (source / "VERSION").read_text().strip()
+    if version not in ("2.0.0", "2.0.1"):
+        raise ValueError("Unsupported formal release version")
+    if (release.get("isDraft") is not True or release.get("tagName") != "v" + version):
+        raise ValueError("Expected the versioned draft release")
     body = release.get("body") or ""
-    if "[MIT License](" + LICENSE_URL + ")" not in body or COPYRIGHT + "." not in body:
+    if "[MIT License](" + LICENSE_URL.format(version=version) + ")" not in body or COPYRIGHT + "." not in body:
         raise ValueError("Draft must link the exact versioned MIT license and approved year/owner")
 
 

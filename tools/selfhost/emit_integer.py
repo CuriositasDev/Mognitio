@@ -2,7 +2,7 @@
 """Regenerate the tagged-Int x64 emitter; --check verifies canonical parity.
 
 GNU binutils are development tools only. The checked-in .mgn emitter is compiled
-by the 1.9 seed and emits all runtime bytes through the native Machine backend.
+by the bootstrap compiler and emits all runtime bytes through the native Machine backend.
 No assembler or external integer library is required by generated applications.
 """
 import argparse
@@ -23,23 +23,43 @@ ENTRIES = {
     'mgn_construct': ('constructLabel', 210),
 }
 EXTERNAL = {'mgn_allocate': 'allocateLabel', 'mgn_allocation_failure': 'allocationFailure',
-            'mgn_zero_failure': '5'}
+            'mgn_zero_failure': '5', 'mgn_internal_failure': 'internalFailure'}
+
+
+def verify_layout(obj):
+    symbols = subprocess.check_output(['nm', '-P', str(obj)], text=True)
+    constants = {name: int(value, 16) for name, value in
+                 re.findall(r'^(\w+) a ([0-9a-f]+)', symbols, re.M)}
+    abi = (ROOT / 'compiler/mgnc/src/WholeABI/abi.mgn').read_text()
+    for symbol, field, value in (('SCRATCH_BASE', 'integerScratchBase', 256),
+                                 ('SCRATCH_STATE', 'integerScratchState', 264)):
+        if constants.get(symbol) != value or f'public let {field}:Int={value};' not in abi.splitlines():
+            raise ValueError(f'Integer scratch ABI mismatch: {field}')
+    if constants.get('PAGE_BYTES') != 4096 or 'public let contextSize:Int=272;' not in abi.splitlines():
+        raise ValueError('Integer scratch capacity or context size mismatch')
 
 
 def generate():
     with tempfile.TemporaryDirectory(prefix='mgn-integer-') as temporary:
         obj = Path(temporary) / 'integer.o'
         subprocess.run(['as', '--64', str(SOURCE), '-o', str(obj)], check=True)
+        verify_layout(obj)
+        binary = Path(temporary) / 'integer.bin'
+        subprocess.run(['objcopy', '-O', 'binary', '-j', '.text', str(obj), str(binary)], check=True)
+        expected = binary.read_bytes()
         relocations = {}
         for line in subprocess.check_output(['objdump', '-r', str(obj)], text=True).splitlines():
-            match = re.match(r'([0-9a-f]+)\s+R_X86_64_PLT32\s+(\w+)-', line)
-            if match:
-                relocations[int(match[1], 16)] = match[2]
+            if not re.match(r'^[0-9a-f]+\s', line):
+                continue
+            match = re.fullmatch(r'([0-9a-f]+)\s+R_X86_64_PLT32\s+(\w+)-0x0*4\s*', line)
+            if not match or match[2] not in (ENTRIES | EXTERNAL) or int(match[1], 16) in relocations:
+                raise ValueError('Unsupported integer relocation: ' + line)
+            relocations[int(match[1], 16)] = match[2]
         disassembly = subprocess.check_output(
-            ['objdump', '-d', '-Mintel', '--insn-width=16', str(obj)], text=True)
+            ['objdump', '-d', '-z', '-j', '.text', '-Mintel', '--insn-width=16', str(obj)], text=True)
     lines = [r'namespace Mgnc\WholeInteger;',
              r'use Mgnc\Machine\{Code,raw,label,jump};',
-             r'use Mgnc\WholeABI\{allocateLabel,allocationFailure};']
+             r'use Mgnc\WholeABI\{allocateLabel,allocationFailure,internalFailure};']
     for constant, value in ENTRIES.values():
         lines.append(f'public let {constant}:Int={value};')
     lines += [
@@ -49,7 +69,7 @@ def generate():
         '// unsigned64 validity RCX. Construct takes RSI limbs / RCX count / RDX sign.',
         '// All helpers preserve the language callee saves and R15 runtime context.',
         '// Descriptor0 bigint: header24, sign24, count32, packed radix2^30 limbs40.',
-        '// Private checked mmap scratch contains no references. Operands are copied',
+        '// Context or dedicated scratch contains no references. Operands are copied',
         '// before the single managed allocation and are never dereferenced afterward.',
         '// Local displacements are relative within the unchanged instruction stream;',
         '// external helper calls/failures use ordinary Machine jump relocations.',
@@ -57,6 +77,8 @@ def generate():
         ' var code:Code=initial;',
     ]
     pending = []
+    decoded = bytearray()
+    entries = set()
 
     def flush():
         while pending:
@@ -71,6 +93,9 @@ def generate():
             name = symbol[2]
             lines.append('// ' + name)
             if name in ENTRIES:
+                if name in entries or int(symbol[1], 16) != len(decoded):
+                    raise ValueError('Inconsistent integer entry: ' + name)
+                entries.add(name)
                 lines.append(' code=label(code,' + ENTRIES[name][0] + ');')
             continue
         instruction = re.match(r'^\s*([0-9a-f]+):\s*((?:[0-9a-f]{2}\s)+)\s*(.*)', line)
@@ -78,19 +103,25 @@ def generate():
             continue
         offset = int(instruction[1], 16)
         octets = bytes.fromhex(instruction[2])
+        if offset != len(decoded):
+            raise ValueError('Non-contiguous integer code')
+        decoded.extend(octets)
         targets = [(position, target) for position, target in relocations.items()
                    if offset <= position < offset + len(octets)]
         if targets:
             flush()
-            assert len(targets) == 1
             position, target = targets[0]
             prefix = octets[:position-offset]
-            assert len(octets) == len(prefix) + 4
+            if len(targets) != 1 or octets[len(prefix):] != bytes(4):
+                raise ValueError('Invalid integer branch displacement')
+            del relocations[position]
             wanted = ENTRIES[target][0] if target in ENTRIES else EXTERNAL[target]
             lines.append(' code=jump(code,List<Int>[' + ','.join(map(str, prefix)) + '],' + wanted + ');')
         else:
             pending.extend(octets)
     flush()
+    if decoded != expected or entries != ENTRIES.keys() or relocations:
+        raise ValueError('Incomplete integer machine code, entries or relocations')
     lines += [' code', '};']
     return '\n'.join(lines) + '\n'
 

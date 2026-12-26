@@ -4,6 +4,10 @@ import json
 import os
 import platform
 import stat
+import hashlib
+import tarfile
+import tempfile
+from types import SimpleNamespace
 import time
 from pathlib import Path
 import runpy
@@ -26,10 +30,11 @@ def qualified_producer(seed, mode):
     if (file_info(seed / "payload.json")["sha256"] != receipt["manifestSha256"]
             or file_info(seed / COMPILER) != dict(mode=0o755, size=receipt["bytes"], sha256=receipt["sha256"])):
         raise ValueError("Unexpected bootstrap payload")
-    if mode == "release" and (lock["version"] != "2.0.0-rc.2" or lock["candidate"] != "2.0.0"
+    if mode == "release" and (lock["version"] != "2.0.0" or lock["candidate"] != "2.0.1"
+            or lock["schema"] != 2
             or lock["compilerMode"] != 0o755 or file_info(seed / HOST) != lock["adapter"]):
         raise ValueError("Invalid release producer or host adapter")
-    identity = payload_identity(seed, bootstrap_seed=channel == "beta", rc_seed=channel in ("rc", "release"))
+    identity = payload_identity(seed, bootstrap_seed=channel == "beta", rc_seed=channel == "rc")
     if (identity["build"] != lock["build"] or identity["version"] != lock["version"]
             or identity["inputs"]["commit"] != receipt["sourceCommit"] or identity["inputs"]["dirty"]):
         raise ValueError("Unexpected bootstrap identity")
@@ -185,8 +190,9 @@ def build(seed, graph, destination, mode, isolate, *, series=None, verification=
         raise ValueError("Invalid generation options")
     if mode == "release":
         if series not in ("E1", "E2") or verification is None:
-            raise ValueError("Release generation requires a series and the RC.2 verification record")
+            raise ValueError("Release generation requires a series and the signed 2.0.0 manifest")
         check_verification(verification)
+        verify_producer_archive(seed, verification)
     elif series is not None or verification is not None:
         raise ValueError("Release options on a prerelease build")
     original_producer = seed.resolve()
@@ -202,9 +208,15 @@ def build(seed, graph, destination, mode, isolate, *, series=None, verification=
         # Retain the actual A so the verifier can inspect the first edge too.
         shutil.copytree(seed, graph / "producer", symlinks=True)
         seed = graph / "producer"
-        shutil.copyfile(verification, graph / "rc-build-verification.json")
+        publication = graph / "publication"
+        publication.mkdir()
+        for name in ("manifest.json", "manifest.json.asc", *(a["filename"] for a in
+                     json.loads(verification.read_bytes())["artifacts"])):
+            shutil.copyfile(verification.parent / name, publication / name)
+        check_verification(publication / "manifest.json")
+        verify_producer_archive(seed, publication / "manifest.json")
         (graph / "series.json").write_bytes(canonical({"series": series, "graph": str(graph)}) + b"\n")
-        receipt_path = graph / "rc2-receipt.json"
+        receipt_path = graph / "release-receipt.json"
     else:
         receipt_path = graph / ("rc1-receipt.json" if mode == "rc" else "alpha-receipt.json")
     receipt_path.write_bytes(canonical(receipt) + b"\n")
@@ -227,7 +239,7 @@ def build(seed, graph, destination, mode, isolate, *, series=None, verification=
         shutil.copytree(source, inputs, symlinks=True)
         if validate_frozen(source) != frozen or validate_frozen(inputs) != frozen:
             raise ValueError("Generation inputs changed")
-        profile = dict(bootstrap_seed=not triple and role == "B", rc_seed=triple and role == "B")
+        profile = dict(bootstrap_seed=not triple and role == "B", rc_seed=mode == "rc" and role == "B")
         producer_identity = payload_identity(seed, **profile)
         if producer_identity != producer:
             raise ValueError("Producer changed before generation")
@@ -302,17 +314,83 @@ def payload_tree(root):
 
 
 def check_verification(path):
+    """Authenticate the pinned published producer using the repository's public trust."""
     lock = json.loads((ROOT / "packaging/release-seed.json").read_bytes())
-    if file_info(path)["sha256"] != lock["verificationSha256"]:
-        raise ValueError("Expected the published RC.2 build verification record")
-    proof = json.loads(path.read_bytes())
-    receipt = lock["receipt"]
-    if (proof["version"] != lock["version"] or proof["build"] != lock["build"]
-            or proof["commit"] != receipt["sourceCommit"] or proof["target"] != "linux-amd64"
-            or proof["payload_manifest_sha256"] != receipt["manifestSha256"]
-            or proof["compiler"] != dict(mode=0o700, size=receipt["bytes"], sha256=receipt["sha256"])
-            or proof["selection"]["selected"] != "C1" or proof["independent_builds"] != 2):
-        raise ValueError("RC.2 producer differs from its qualification record")
+    signature = path.with_suffix(".json.asc")
+    if (path.name != "manifest.json" or lock["schema"] != 2 or lock["candidate"] != "2.0.1" or lock["version"] != "2.0.0"
+            or lock["build"] != "59091b197849eebb8ea88411e39539da142dd4bc822da147a54b14d9c6cf0576"
+            or lock["receipt"]["sourceCommit"] != "c26b6202d94a731411ec36f8e0f31f1c588d0d1c"
+            or file_info(path)["sha256"] != lock["manifestSha256"]
+            or file_info(signature)["sha256"] != lock["signatureSha256"]):
+        raise ValueError("Expected the pinned signed formal 2.0.0 publication")
+    manifest = json.loads(path.read_bytes())
+    identity = manifest["identity"]
+    inputs = identity["inputs"]
+    if (manifest["schema"] != 1 or manifest["artifacts"] != lock["artifacts"]
+            or identity["schema"] != 2 or identity["version"] != lock["version"]
+            or identity["build"] != lock["build"] or inputs["mode"] != "release"
+            or inputs["dirty"] is not False or inputs["baseVersion"] != lock["version"]
+            or inputs["target"] != "linux-amd64"
+            or inputs["commit"] != lock["receipt"]["sourceCommit"]):
+        raise ValueError("Published producer identity differs from its release lock")
+    config = json.loads((ROOT / "packaging/signing.json").read_bytes())
+    public = ROOT / "packaging/mognitio.asc"
+    with tempfile.TemporaryDirectory(prefix="mognitio-public-trust-") as directory:
+        temporary = Path(directory)
+        # Reuse expiration, revocation and designated-subkey checks; no secret keys.
+        runpy.run_path(str(ROOT / "scripts/sign-release.py"))["validate_public_keys"](
+            temporary, public, config)
+        keyring = temporary / "public.gpg"
+        subprocess.run(["gpg", "--batch", "--yes", "--dearmor", "--output", keyring, public],
+                       check=True, capture_output=True)
+        runpy.run_path(str(ROOT / "scripts/verify-bundle.py"))["verify"](SimpleNamespace(
+            manifest=path, signature=signature, keyring=keyring,
+            fingerprint=config["primary_fingerprint"]))
+        status = subprocess.run(["gpgv", "--status-fd", "1", "--keyring", keyring,
+                                 signature, path], check=True, capture_output=True, text=True)
+        signers = [line.split()[2] for line in status.stdout.splitlines()
+                   if line.startswith("[GNUPG:] VALIDSIG ")]
+        if signers != [config["signing_fingerprint"]]:
+            raise ValueError("Unexpected producer signing subkey")
+    return manifest
+
+
+def verify_producer_archive(seed, manifest_path):
+    """Bind every extracted producer byte and permission to the signed offline bundle."""
+    lock = json.loads((ROOT / "packaging/release-seed.json").read_bytes())
+    artifact = next(a for a in lock["artifacts"] if a["filename"].endswith(".tar.gz"))
+    archive_path = manifest_path.parent / artifact["filename"]
+    if file_info(archive_path)["sha256"] != artifact["sha256"]:
+        raise ValueError("Producer archive differs from the confirmed lock")
+    expected = payload_tree(seed)
+    actual = {}
+    with tarfile.open(archive_path, "r:gz") as archive:
+        for member in archive:
+            if not member.name.startswith("mognitio/payload"):
+                continue
+            if member.name == "mognitio/payload":
+                name = "."
+            elif member.name.startswith("mognitio/payload/"):
+                name = member.name[len("mognitio/payload/"):]
+                if Path(name).as_posix() != name or ".." in Path(name).parts:
+                    raise ValueError("Unsafe producer archive path")
+            else:
+                raise ValueError("Unexpected producer archive path")
+            if name in actual:
+                raise ValueError("Duplicate producer archive member")
+            if member.isdir():
+                actual[name] = dict(type="directory", mode=member.mode)
+            elif member.isreg():
+                data = archive.extractfile(member).read()
+                actual[name] = dict(type="file", mode=member.mode, size=len(data),
+                                    sha256=hashlib.sha256(data).hexdigest())
+            else:
+                raise ValueError("Unexpected producer archive member type")
+    if actual != expected:
+        raise ValueError("Producer payload differs from its signed archive")
+    _, identity = qualified_producer(seed, "release")
+    if identity != json.loads(manifest_path.read_bytes())["identity"]:
+        raise ValueError("Producer payload differs from the signed identity")
 
 
 def verify_rc(graph, payload, identity):
@@ -323,13 +401,14 @@ def verify_chain(graph, payload, identity, *, series):
     """Reconstruct B, C and D; require the selected C and its exact fixed point D."""
     frozen = validate_frozen(graph / "inputs")
     mode = "rc" if series is None else "release"
-    receipt = "rc1-receipt.json" if series is None else "rc2-receipt.json"
+    receipt = "rc1-receipt.json" if series is None else "release-receipt.json"
     lock = json.loads((ROOT / f"packaging/{mode}-seed.json").read_bytes())
     if series is not None:
         if (series not in ("E1", "E2") or json.loads((graph / "series.json").read_bytes())
                 != {"series": series, "graph": str(graph)}):
             raise ValueError("Incorrect release generation series")
-        check_verification(graph / "rc-build-verification.json")
+        check_verification(graph / "publication/manifest.json")
+        verify_producer_archive(graph / "producer", graph / "publication/manifest.json")
         _, first_producer = qualified_producer(graph / "producer", "release")
         if file_info(graph / "inputs/packaging/release-seed.json") != dict(
                 file_info(ROOT / "packaging/release-seed.json"), mode=0o644):

@@ -3,12 +3,19 @@
 # Exported helpers200..210 use RAX/RCX operands and preserve RBX/RBP/R12..R15.
 # Bigint: GC header24, signed sign24, limb count32, packed uint32 limbs40.
 # Every limb is <2^30. No input object is mutated. Zero is always immediate1.
-# Arithmetic copies operands into checked anonymous mmap scratch before its
-# sole managed allocation. The scratch contains no pointers and is unmapped
-# before return. Allocation failures terminate through the runtime failure ABI.
+# Arithmetic copies operands into pointer-free scratch before allocation.
+# One page is owned by the context. Larger or nested requests use a private
+# mapping whose lifetime ends after the result has been constructed.
 # All internal branches are relative within this one uninterrupted text stream;
 # exported calls and failure edges become native Machine relocation records.
 .intel_syntax noprefix
+.equ SCRATCH_BASE, 256
+.equ SCRATCH_STATE, 264
+.equ PAGE_BYTES, 4096
+.equ HELD, 1
+.equ BUSY, 2
+.equ BORROWED, 1
+.equ DEDICATED, 2
 .text
 .global mgn_add,mgn_sub,mgn_mul,mgn_div,mgn_rem,mgn_cmp,mgn_neg,mgn_signed,mgn_unsigned,mgn_word,mgn_construct
 mgn_add:
@@ -196,6 +203,7 @@ common:
  cmp QWORD PTR [rbp-88],0
  je mgn_zero_failure
 common_size:
+ mov QWORD PTR [rbp-232],0
  mov rax,[rbp-64]
  add rax,[rbp-88]
  jo mgn_allocation_failure
@@ -209,23 +217,82 @@ common_size:
  jne mgn_allocation_failure
  mov rsi,rax
  shl rsi,4
- add rsi,4095
+ add rsi,PAGE_BYTES-1
  jc mgn_allocation_failure
- and rsi,-4096
+ and rsi,-PAGE_BYTES
  test rsi,rsi
  jle mgn_allocation_failure
  mov [rbp-112],rsi
+
+ # The slot belongs to the context, not to the outermost activation.
+ # Never overwrite a busy slot, even for an oversized request.
+ mov rax,[r15+SCRATCH_STATE]
+ cmp rax,BUSY
+ ja mgn_internal_failure
+ je scratch_private
+ cmp rsi,PAGE_BYTES
+ ja scratch_large
+ test rax,rax
+ jz scratch_first
+ mov rax,[r15+SCRATCH_BASE]
+ test rax,PAGE_BYTES-1
+ jnz mgn_internal_failure
+ jmp scratch_borrow
+scratch_large:
+ test rax,rax
+ jz scratch_private
+ # Return an idle page before attempting a larger allocation.
+ mov rdi,[r15+SCRATCH_BASE]
+ test rdi,PAGE_BYTES-1
+ jnz mgn_internal_failure
+ mov esi,PAGE_BYTES
+ mov eax,11
+scratch_discard:
+ syscall
+ test rax,rax
+ jnz scratch_error
+ mov QWORD PTR [r15+SCRATCH_STATE],0
+ mov QWORD PTR [r15+SCRATCH_BASE],0
+ mov rsi,[rbp-112]
+scratch_private:
+ call scratch_acquire
+ mov QWORD PTR [rbp-232],DEDICATED
+ jmp scratch_ready
+scratch_first:
+ call scratch_acquire
+ mov [r15+SCRATCH_BASE],rax
+scratch_borrow:
+ mov QWORD PTR [r15+SCRATCH_STATE],BUSY
+ mov QWORD PTR [rbp-232],BORROWED
+scratch_ready:
+ mov [rbp-104],rax
+ mov r12,rax
+ # Four n-limb arrays occupy exactly 2*n qwords. Never depend on a
+ # previous operation having cleared the padding or the high limbs.
+ mov rdi,rax
+ mov rcx,[rbp-120]
+ add rcx,rcx
+ xor eax,eax
+ rep stosq
+ mov rax,r12
+ jmp scratch_copy
+scratch_acquire:
  xor edi,edi
  mov eax,9
  mov edx,3
  mov r10d,34
  mov r8,-1
  xor r9d,r9d
+scratch_map:
  syscall
  cmp rax,-4095
- jae mgn_allocation_failure
- mov [rbp-104],rax
- mov r12,rax
+ jb scratch_acquired
+ # Drop the private helper's return address before the terminal jump.
+ add rsp,8
+ jmp mgn_allocation_failure
+scratch_acquired:
+ ret
+scratch_copy:
  mov rcx,[rbp-120]
  lea r13,[rax+rcx*4]
  lea r14,[r13+rcx*4]
@@ -494,18 +561,54 @@ common_finish:
  mov rdx,[rbp-152]
  call mgn_construct
  mov [rbp-224],rax
- mov rdi,[rbp-104]
- mov rsi,[rbp-112]
- mov eax,11
- syscall
+ call scratch_release
+ test rax,rax
+ jnz scratch_error
  mov rax,[rbp-224]
  jmp common_return
 common_resource_failure:
- mov rdi,[rbp-104]
- mov rsi,[rbp-112]
- mov eax,11
- syscall
+ # A failure during cleanup must not mask the original resource error.
+ call scratch_release
  jmp mgn_allocation_failure
+scratch_error:
+ cmp rax,-12                     # Linux ENOMEM, including VMA splits
+ je mgn_allocation_failure
+ jmp mgn_internal_failure
+
+# Return 0, a negative errno, or -EINVAL for an inconsistent frame.
+# An outer dedicated call must not restore a stale snapshot of the slot.
+scratch_release:
+ mov rdi,[rbp-104]
+ test rdi,PAGE_BYTES-1
+ jnz scratch_invalid
+ mov rsi,[rbp-112]
+ cmp QWORD PTR [rbp-232],BORROWED
+ jne scratch_dedicated
+ cmp rsi,PAGE_BYTES
+ jne scratch_invalid
+ cmp QWORD PTR [r15+SCRATCH_STATE],BUSY
+ jne scratch_invalid
+ cmp [r15+SCRATCH_BASE],rdi
+ jne scratch_invalid
+ mov QWORD PTR [r15+SCRATCH_STATE],HELD
+ xor eax,eax
+ ret
+scratch_dedicated:
+ cmp QWORD PTR [rbp-232],DEDICATED
+ jne scratch_invalid
+ mov rax,[rbp-120]
+ shl rax,4
+ add rax,PAGE_BYTES-1
+ and rax,-PAGE_BYTES
+ cmp rax,rsi
+ jne scratch_invalid
+ mov eax,11
+scratch_unmap:
+ syscall
+ ret
+scratch_invalid:
+ mov rax,-22
+ ret
 common_compare:
  mov rax,[rbp-56]
  cmp rax,[rbp-80]

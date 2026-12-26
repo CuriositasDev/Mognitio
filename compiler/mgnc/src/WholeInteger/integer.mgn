@@ -1,6 +1,6 @@
 namespace Mgnc\WholeInteger;
 use Mgnc\Machine\{Code,raw,label,jump};
-use Mgnc\WholeABI\{allocateLabel,allocationFailure};
+use Mgnc\WholeABI\{allocateLabel,allocationFailure,internalFailure};
 public let addLabel:Int=200;
 public let subLabel:Int=201;
 public let mulLabel:Int=202;
@@ -18,7 +18,7 @@ public let constructLabel:Int=210;
 // unsigned64 validity RCX. Construct takes RSI limbs / RCX count / RDX sign.
 // All helpers preserve the language callee saves and R15 runtime context.
 // Descriptor0 bigint: header24, sign24, count32, packed radix2^30 limbs40.
-// Private checked mmap scratch contains no references. Operands are copied
+// Context or dedicated scratch contains no references. Operands are copied
 // before the single managed allocation and are never dereferenced afterward.
 // Local displacements are relative within the unchanged instruction stream;
 // external helper calls/failures use ordinary Machine jump relocations.
@@ -86,11 +86,11 @@ public let emit:Function(Code):Code=function(initial:Code):Code{
  code=raw(code,List<Int>[184,1,0,0,0,195]);
 // common
  code=raw(code,List<Int>[85,72,137,229,83,65,84,65,85,65,86,65,87,72,129,236,232,0,0,0,76,137,69,208,72,137,141,40,255,255,255,72,141,181,64,255,255,255,232,68,255,255,255,72,137,85,200,72]);
- code=raw(code,List<Int>[137,77,192,72,137,117,184,72,139,133,40,255,255,255,72,141,181,48,255,255,255,232,37,255,255,255,72,137,85,176,72,137,77,168,72,137,117,160,72,131,125,208,5,15,132,76,4,0]);
+ code=raw(code,List<Int>[137,77,192,72,137,117,184,72,139,133,40,255,255,255,72,141,181,48,255,255,255,232,37,255,255,255,72,137,85,176,72,137,77,168,72,137,117,160,72,131,125,208,5,15,132,158,5,0]);
  code=raw(code,List<Int>[0,72,131,125,208,3,114,11,72,131,125,168,0]);
  code=jump(code,List<Int>[15,132],5);
 // common_size
- code=raw(code,List<Int>[72,139,69,192,72,3,69,168]);
+ code=raw(code,List<Int>[72,199,133,24,255,255,255,0,0,0,0,72,139,69,192,72,3,69,168]);
  code=jump(code,List<Int>[15,128],allocationFailure);
  code=raw(code,List<Int>[72,131,192,4]);
  code=jump(code,List<Int>[15,128],allocationFailure);
@@ -100,10 +100,35 @@ public let emit:Function(Code):Code=function(initial:Code):Code{
  code=jump(code,List<Int>[15,130],allocationFailure);
  code=raw(code,List<Int>[72,129,230,0,240,255,255,72,133,246]);
  code=jump(code,List<Int>[15,142],allocationFailure);
- code=raw(code,List<Int>[72,137,117,144,49,255,184,9,0,0,0,186,3,0,0,0,65,186,34,0,0,0,73,199,192,255,255,255,255,69,49,201,15,5,72,61,1,240,255,255]);
- code=jump(code,List<Int>[15,131],allocationFailure);
- code=raw(code,List<Int>[72,137,69,152,73,137,196,72,139,77,136,76,141,44,136,77,141,116,141,0,73,141,28,142,72,139,117,184,76,137,231,72,139,77,192,243,165,72,139,117,160,76,137,239,72,139,77,168]);
- code=raw(code,List<Int>[243,165,72,139,69,200,72,137,133,104,255,255,255,72,139,69,208,72,131,248,2,15,132,252,0,0,0,72,131,248,3,15,131,104,1,0,0,72,131,248,1,117,4,72,247,93,176]);
+ code=raw(code,List<Int>[72,137,117,144,73,139,135,8,1,0,0,72,131,248,2]);
+ code=jump(code,List<Int>[15,135],internalFailure);
+ code=raw(code,List<Int>[116,107,72,129,254,0,16,0,0,119,26,72,133,192,116,111,73,139,135,0,1,0,0,72,169,255,15,0,0]);
+ code=jump(code,List<Int>[15,133],internalFailure);
+ code=raw(code,List<Int>[235,102]);
+// scratch_large
+ code=raw(code,List<Int>[72,133,192,116,67,73,139,191,0,1,0,0,72,247,199,255,15,0,0]);
+ code=jump(code,List<Int>[15,133],internalFailure);
+ code=raw(code,List<Int>[190,0,16,0,0,184,11,0,0,0]);
+// scratch_discard
+ code=raw(code,List<Int>[15,5,72,133,192,15,133,62,4,0,0,73,199,135,8,1,0,0,0,0,0,0,73,199,135,0,1,0,0,0,0,0,0,72,139,117,144]);
+// scratch_private
+ code=raw(code,List<Int>[232,74,0,0,0,72,199,133,24,255,255,255,2,0,0,0,235,34]);
+// scratch_first
+ code=raw(code,List<Int>[232,56,0,0,0,73,137,135,0,1,0,0]);
+// scratch_borrow
+ code=raw(code,List<Int>[73,199,135,8,1,0,0,2,0,0,0,72,199,133,24,255,255,255,1,0,0,0]);
+// scratch_ready
+ code=raw(code,List<Int>[72,137,69,152,73,137,196,72,137,199,72,139,77,136,72,1,201,49,192,243,72,171,76,137,224,235,48]);
+// scratch_acquire
+ code=raw(code,List<Int>[49,255,184,9,0,0,0,186,3,0,0,0,65,186,34,0,0,0,73,199,192,255,255,255,255,69,49,201]);
+// scratch_map
+ code=raw(code,List<Int>[15,5,72,61,1,240,255,255,114,9,72,131,196,8]);
+ code=jump(code,List<Int>[233],allocationFailure);
+// scratch_acquired
+ code=raw(code,List<Int>[195]);
+// scratch_copy
+ code=raw(code,List<Int>[72,139,77,136,76,141,44,136,77,141,116,141,0,73,141,28,142,72,139,117,184,76,137,231,72,139,77,192,243,165,72,139,117,160,76,137,239,72,139,77,168,243,165,72,139,69,200,72]);
+ code=raw(code,List<Int>[137,133,104,255,255,255,72,139,69,208,72,131,248,2,15,132,252,0,0,0,72,131,248,3,15,131,104,1,0,0,72,131,248,1,117,4,72,247,93,176]);
 // add_signs
  code=raw(code,List<Int>[72,139,69,200,72,59,69,176,117,95,69,49,192,69,49,201,76,139,85,192,76,59,85,168,115,4,76,139,85,168]);
 // add_loop
@@ -115,7 +140,7 @@ public let emit:Function(Code):Code=function(initial:Code):Code{
 // add_finish
  code=raw(code,List<Int>[71,137,12,134,73,255,192,76,137,133,112,255,255,255,233,167,2,0,0]);
 // subtract_start
- code=raw(code,List<Int>[76,137,231,76,137,238,72,139,77,192,72,139,85,168,232,4,254,255,255,72,133,192,121,26,77,135,236,72,139,69,192,72,135,69,168,72,137,69,192,72,139,69,176,72,137,133,104,255]);
+ code=raw(code,List<Int>[76,137,231,76,137,238,72,139,77,192,72,139,85,168,232,45,253,255,255,72,133,192,121,26,77,135,236,72,139,69,192,72,135,69,168,72,137,69,192,72,139,69,176,72,137,133,104,255]);
  code=raw(code,List<Int>[255,255]);
 // subtract_ordered
  code=raw(code,List<Int>[69,49,192,69,49,201,76,139,85,192]);
@@ -145,7 +170,7 @@ public let emit:Function(Code):Code=function(initial:Code):Code{
 // divide_single_done
  code=raw(code,List<Int>[68,137,11,49,192,77,133,201,15,149,192,72,137,133,80,255,255,255,233,48,1,0,0]);
 // divide_multiple_limbs
- code=raw(code,List<Int>[72,139,69,192,72,107,192,30,15,128,140,1,0,0,72,255,200,72,137,133,88,255,255,255,72,199,133,80,255,255,255,0,0,0,0]);
+ code=raw(code,List<Int>[72,139,69,192,72,107,192,30,15,128,138,1,0,0,72,255,200,72,137,133,88,255,255,255,72,199,133,80,255,255,255,0,0,0,0]);
 // divide_bit
  code=raw(code,List<Int>[72,139,133,88,255,255,255,72,133,192,15,136,253,0,0,0,49,210,185,30,0,0,0,72,247,241,69,139,4,132,72,137,209,73,211,232,65,131,224,1,69,49,201,76,139,149,80,255]);
  code=raw(code,List<Int>[255,255]);
@@ -154,7 +179,7 @@ public let emit:Function(Code):Code=function(initial:Code):Code{
 // divide_shift_finish
  code=raw(code,List<Int>[77,133,192,116,14,70,137,4,147,73,255,194,76,137,149,80,255,255,255]);
 // divide_compare
- code=raw(code,List<Int>[72,137,223,76,137,238,72,139,141,80,255,255,255,72,139,85,168,232,51,252,255,255,72,133,192,120,125,69,49,192,69,49,201,76,139,149,80,255,255,255]);
+ code=raw(code,List<Int>[72,137,223,76,137,238,72,139,141,80,255,255,255,72,139,85,168,232,92,251,255,255,72,133,192,120,125,69,49,192,69,49,201,76,139,149,80,255,255,255]);
 // divide_subtract
  code=raw(code,List<Int>[77,57,208,115,50,66,139,4,131,76,41,200,69,49,201,76,59,69,168,115,8,67,139,84,133,0,72,41,208]);
 // divide_borrow
@@ -174,12 +199,25 @@ public let emit:Function(Code):Code=function(initial:Code):Code{
 // common_finish
  code=raw(code,List<Int>[76,137,246,72,139,141,112,255,255,255,72,139,149,104,255,255,255]);
  code=jump(code,List<Int>[232],constructLabel);
- code=raw(code,List<Int>[72,137,133,32,255,255,255,72,139,125,152,72,139,117,144,184,11,0,0,0,15,5,72,139,133,32,255,255,255,235,62]);
+ code=raw(code,List<Int>[72,137,133,32,255,255,255,232,42,0,0,0,72,133,192,117,22,72,139,133,32,255,255,255,233,187,0,0,0]);
 // common_resource_failure
- code=raw(code,List<Int>[72,139,125,152,72,139,117,144,184,11,0,0,0,15,5]);
+ code=raw(code,List<Int>[232,20,0,0,0]);
  code=jump(code,List<Int>[233],allocationFailure);
+// scratch_error
+ code=raw(code,List<Int>[72,131,248,244]);
+ code=jump(code,List<Int>[15,132],allocationFailure);
+ code=jump(code,List<Int>[233],internalFailure);
+// scratch_release
+ code=raw(code,List<Int>[72,139,125,152,72,247,199,255,15,0,0,117,99,72,139,117,144,72,131,189,24,255,255,255,1,117,42,72,129,254,0,16,0,0,117,76,73,131,191,8,1,0,0,2,117,66,73,57]);
+ code=raw(code,List<Int>[191,0,1,0,0,117,57,73,199,135,8,1,0,0,1,0,0,0,49,192,195]);
+// scratch_dedicated
+ code=raw(code,List<Int>[72,131,189,24,255,255,255,2,117,33,72,139,69,136,72,193,224,4,72,5,255,15,0,0,72,37,0,240,255,255,72,57,240,117,8,184,11,0,0,0]);
+// scratch_unmap
+ code=raw(code,List<Int>[15,5,195]);
+// scratch_invalid
+ code=raw(code,List<Int>[72,199,192,234,255,255,255,195]);
 // common_compare
- code=raw(code,List<Int>[72,139,69,200,72,59,69,176,117,28,72,139,125,184,72,139,117,160,72,139,77,192,72,139,85,168,232,8,251,255,255,72,15,175,69,200,235,4]);
+ code=raw(code,List<Int>[72,139,69,200,72,59,69,176,117,28,72,139,125,184,72,139,117,160,72,139,77,192,72,139,85,168,232,182,249,255,255,72,15,175,69,200,235,4]);
 // compare_sign
  code=raw(code,List<Int>[72,139,69,200]);
 // common_return

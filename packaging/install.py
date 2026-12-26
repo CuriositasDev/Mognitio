@@ -107,12 +107,13 @@ def verify_payload(payload, *, reference=None):
         raise ValueError("Wrong payload target")
     if version_tuple(identity["version"])[:3] >= (1, 9, 0) and identity.get("schema") != 2:
         raise ValueError("Mognitio 1.9 and later require a native payload")
-    if identity["version"] == "2.0.0":
+    if identity["version"] in ("2.0.0", "2.0.1"):
         if (identity["inputs"].get("mode") != "release" or identity["inputs"].get("dirty") is not False
-                or identity["inputs"].get("baseVersion") != "2.0.0"):
-            raise ValueError("Invalid 2.0.0 release identity")
+                or identity["inputs"].get("baseVersion") != identity["version"]):
+            raise ValueError("Invalid formal release identity")
         for notice in ("LICENSE", "NOTICES.txt", "ASMJIT-LICENSE.txt"):
-            if expected.get(notice, {}).get("mode") != 0o644 or not expected[notice]["size"]:
+            if (expected.get(notice, {}).get("mode") != 0o644 or not expected[notice]["size"]
+                    or not (payload / notice).read_bytes().strip()):
                 raise ValueError("Missing or invalid toolchain notice: " + notice)
     if "-rc." in identity["version"]:
         if identity["inputs"].get("mode") != "rc" or identity["inputs"].get("dirty") is not False:
@@ -315,7 +316,7 @@ def check_state(prefix, state):
         target = "lib/mognitio/versions/" + build
         if "payload.json" not in names or "identity.json" not in names:
             raise ValueError("Missing ownership of payload metadata: " + target)
-        if state["schema"] == 2 or target in directories or (build == state["build"] and state["version"] == "2.0.0"):
+        if state["schema"] == 2 or target in directories or (build == state["build"] and state["version"] in ("2.0.0", "2.0.1")):
             if any(str(Path(target) / parent) not in directories for name in names for parent in Path(name).parents):
                 raise ValueError("Missing parent directory ownership: " + target)
 

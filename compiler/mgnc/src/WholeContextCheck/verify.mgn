@@ -10,6 +10,9 @@ let same:Function(List<Int>,List<Int>):Bool=function(left:List<Int>,right:List<I
 let field:Function(Code,Int,Int,List<Int>,Int):Result<Unit,Diagnostic>=function(code:Code,at:Int,kind:Int,opcode:List<Int>,value:Int):Result<Unit,Diagnostic>{
  let item:Record=try lookup<Record>(code->records,at);try require(item->kind==kind&&same(item->bytes,opcode)&&item->value==value,Span{start:0,end:0,line:1,column:1},"machine runtime context layout");Result<Unit,Diagnostic>::Ok(unit)
 };
+let reference:Function(Code,Int,Int):Result<Unit,Diagnostic>=function(code:Code,at:Int,target:Int):Result<Unit,Diagnostic>{
+ let item:Record=try lookup<Record>(code->records,at);try require(item->kind==5&&same(item->bytes,List<Int>[72,184])&&item->target==target,Span{start:0,end:0,line:1,column:1},"machine runtime context table reference");Result<Unit,Diagnostic>::Ok(unit)
+};
 public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,code:Code):Result<Unit,Diagnostic>{
  let span:Span=Span{start:0,end:0,line:1,column:1};var site:Int= -1;var testing:Bool=false;var index:Int=0;
  // Startup always precedes the first runtime allocation and all procedure code.
@@ -29,10 +32,20 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
  let revision:Record=try lookup<Record>(code->records,site);try require(same(revision->bytes,List<Int>[72,184]),span,"machine runtime ABI load");
  try field(code,site+1,3,List<Int>[72,139,128],0);try field(code,site+2,3,List<Int>[72,129,248],4);
  let mismatch:Record=try lookup<Record>(code->records,site+3);try require(mismatch->kind==2&&mismatch->target==2&&same(mismatch->bytes,List<Int>[15,133]),span,"machine runtime ABI guard");
+ // Protect every startup-owned context word, including the table pointers
+ // and counts that precede the globals. Table identity is part of the ABI.
+ try reference(code,site+4,128);try field(code,site+5,3,List<Int>[73,137,135],96);
+ try field(code,site+6,4,List<Int>[72,184],plan->layouts->descriptors->count);try field(code,site+7,3,List<Int>[73,137,135],104);
+ try reference(code,site+8,129);try field(code,site+9,3,List<Int>[73,137,135],112);
+ try field(code,site+10,4,List<Int>[72,184],plan->literals->count);try field(code,site+11,3,List<Int>[73,137,135],120);
  try field(code,site+12,3,List<Int>[73,141,135],272);try field(code,site+13,3,List<Int>[73,137,135],128);
  try field(code,site+14,4,List<Int>[72,184],globals);try field(code,site+15,3,List<Int>[73,137,135],136);
+ try reference(code,site+16,130);try field(code,site+17,3,List<Int>[73,137,135],144);
  try field(code,site+18,3,List<Int>[73,141,135],272+globals*8);try field(code,site+19,3,List<Int>[73,137,135],200);
  try field(code,site+20,4,List<Int>[72,184],modules);try field(code,site+21,3,List<Int>[73,137,135],208);
+ // The signal action occupies bytes 224..255, immediately before scratch.
+ try field(code,site+22,4,List<Int>[72,184],1);try field(code,site+23,3,List<Int>[73,137,135],224);
+ try field(code,site+26,3,List<Int>[73,141,183],224);try field(code,site+32,3,List<Int>[73,141,183],224);
  branch when{testing=>{var word:Int=0;loop while(word<4){try field(code,site+36+word*2,3,List<Int>[72,139,132,36],word*8);try field(code,site+37+word*2,3,List<Int>[73,137,135],base+word*8);word=word+1;};},else=>unit};
  Result<Unit,Diagnostic>::Ok(unit)
 };

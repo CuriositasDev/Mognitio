@@ -48,6 +48,8 @@ paths = sys.argv[1:sys.argv.index("--")]
 for path in paths:
     if os.path.lexists(path):
         raise SystemExit("Original bootstrap input visible inside sandbox")
+if os.path.isdir("/usr/local") and os.listdir("/usr/local"):
+    raise SystemExit("Local installation visible inside sandbox")
 args = sys.argv[sys.argv.index("--") + 1:]
 with open("/work/start-ns", "x") as stamp:
     stamp.write(str(time.monotonic_ns()))
@@ -164,7 +166,10 @@ def generate(seed, work, command, isolate, original_producer, forbidden=()):
                 "--setenv", "LC_ALL", "C.UTF-8"]
     # /usr is the only host tree exposed wholesale. Mask the real locations
     # both while bootstrapping B and when B takes over to build C.
-    directories = {path for path in (Path("/usr/lib/mognitio"), Path("/usr/lib/sbcl")) if path.is_dir()}
+    # Offline installs may use any prefix below /usr/local, including
+    # payloads not named on the command line. Hide the entire local tree.
+    directories = {path for path in (Path("/usr/local"), Path("/usr/lib/mognitio"),
+                                     Path("/usr/lib/sbcl")) if path.is_dir()}
     directories.update(path for path in (original_producer, ROOT, seed, work.parent)
                        if path.is_relative_to("/usr"))
     hidden = []
@@ -519,9 +524,15 @@ def verify_chains(graph, payload, other_graph, other_payload, *, release):
             if json.loads((root / "selection.json").read_bytes()) != {
                     "series": series, "role": "C", "payload": str(selected.resolve())}:
                 raise ValueError("Expected the selected C for " + series)
-        for role in ("B", "C", "D"):
-            if (graph / role / "compiler").samefile(other_graph / role / "compiler"):
-                raise ValueError("Shared compiler in independent environments")
+        # Equal bytes are required, but every generation must own its file.
+        outputs = set()
+        for root in (graph, other_graph):
+            for role in ("B", "C", "D"):
+                info = (root / role / "compiler").stat()
+                key = (info.st_dev, info.st_ino)
+                if key in outputs:
+                    raise ValueError("Shared compiler in independent generations")
+                outputs.add(key)
     first = verify_chain(graph, payload, payload_identity(payload), series="E1" if release else None)
     second = verify_chain(other_graph, other_payload, payload_identity(other_payload),
                           series="E2" if release else None)

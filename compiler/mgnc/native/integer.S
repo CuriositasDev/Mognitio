@@ -602,6 +602,29 @@ scratch_dedicated:
  and rax,-PAGE_BYTES
  cmp rax,rsi
  jne scratch_invalid
+ # A corrupted ownership tag must not let a private release unmap the
+ # context page, including a page registered by a nested operation.
+ mov rax,rdi
+ add rax,rsi
+ jc scratch_invalid
+ mov rcx,[r15+SCRATCH_STATE]
+ cmp rcx,BUSY
+ ja scratch_invalid
+ mov rdx,[r15+SCRATCH_BASE]
+ test rcx,rcx
+ jnz scratch_registered
+ test rdx,rdx
+ jnz scratch_invalid
+ jmp scratch_return_private
+scratch_registered:
+ test rdx,PAGE_BYTES-1
+ jnz scratch_invalid
+ # Both starts are page aligned. Overlap iff base is in [rdi, rdi+rsi).
+ cmp rdx,rdi
+ jb scratch_return_private
+ cmp rdx,rax
+ jb scratch_invalid
+scratch_return_private:
  mov eax,11
 scratch_unmap:
  syscall

@@ -258,6 +258,19 @@ def verify(emitted):
             (1 << 63)-1, -(1 << 63), (1 << 64)-1, 1 << 64,
             (1 << 150)+31, -(1 << 300)+13]
     pairs = [(left, right) for left in edge for right in edge]
+    # Both sides of the tagged, signed and unsigned boundaries, followed
+    # by carries, cancellation and truncating division on large operands.
+    boundaries = sorted({0, -1, 1} | {sign*(1 << bits)+offset
+                        for bits in (62, 63, 64) for sign in (-1, 1) for offset in (-1, 0, 1)})
+    pairs += [(x, y) for x in boundaries for y in boundaries]
+    wide, large, huge = 1 << 64, 1 << 4096, 1 << 16384
+    magnitudes = [(huge+1, wide-1), (3*large+2, 3), (0, huge)]
+    for n in (wide, large, huge):
+        magnitudes.extend([(n-1, 1), (n, 1), (n-1, n+1)])
+    for x, y in magnitudes:
+        for a in (x, -x):
+            for b in (y, -y):
+                pairs.extend([(a, b), (b, a)])
     pairs += [(rng.getrandbits(rng.randrange(1, 1001))*rng.choice([-1, 1]),
                rng.getrandbits(rng.randrange(1, 1001))*rng.choice([-1, 1])) for _ in range(1000)]
     pairs += [(rng.randrange(-(1 << 62), 1 << 62), rng.randrange(-(1 << 62), 1 << 62))

@@ -18,6 +18,8 @@ use Mgnc\WholeNativeStartup\{entryStack,acquireContext,contextBytes};
 use Mgnc\SuiteStartup\{emit as testing};
 use Mgnc\SuitePlan\{Suite};
 use Mgnc\WholeContextCheck\{verify};
+use Mgnc\WholeInteger\{emit as integers};
+use Mgnc\WholeHelpers\{Helper,registry,contains};
 use Mgnc\WholeChecks\{require};
 use Std\Io\{writeStdout};
 let span:Span=Span{start:0,end:0,line:1,column:1};
@@ -36,7 +38,25 @@ let exercise:Function(Int,Int,Int):Result<Unit,Diagnostic>=function(globals:Int,
  branch when{mode==2=>{let record:Record=try lookup<Record>(code->records,site+37);try require(rejected(verify(p,change(code,site+37,256,record->target))),span,"suite scratch overlap rejected");},else=>unit};
  Result<Unit,Diagnostic>::Ok(unit)
 };
+// Check the emitted references against the actual registry before self-hosting.
+let integerEdges:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
+ let helpers:List<Helper>=registry(List<Int>[]);
+ let code:Code=flush(integers(Code{records:empty<Record>(),nextLabel:256,pending:List<Int>[]}));
+ var dependencies:List<Int>=List<Int>[];var entries:Int=0;var internal:Bool=false;
+ loop over(code->records->pages->append(code->records->tail) as page:List<Record>){loop over(page as record:Record){
+  branch when{record->kind==1=>{
+   dependencies=List<Int>[];
+   loop over(helpers as helper:Helper){branch when{helper->id==record->target=>{dependencies=helper->dependencies;entries=entries+1;},else=>unit};};
+  },record->kind==2=>{
+   try require(contains(dependencies,record->target),span,"missing integer helper dependency");
+   internal=internal||record->target==2;
+  },else=>unit};
+ };};
+ try require(entries==11&&internal,span,"integer entries and internal failure edge");
+ Result<Unit,Diagnostic>::Ok(unit)
+};
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
+ try integerEdges();
  loop over(List<Int>[0,1,2] as mode:Int){let boundary:Int=branch when{mode==2=>474,else=>478};loop over(List<Int>[boundary-1,boundary,boundary+1] as count:Int){
   let expected:Int=branch when{count<=boundary=>4096,else=>8192};let extra:Int=branch when{mode==2=>32,else=>0};
   try require((try contextBytes(count,0,extra))==expected&&(try contextBytes(0,count,extra))==expected,span,"page boundary extent");

@@ -25,7 +25,7 @@ public let registry:Function(List<Int>):List<Helper>=function(io:List<Int>):List
  loop over(List<Int>[200,201,202,203,204,205,206,207,208,209,210] as id:Int){
   let allocating:Bool=id!=205&&id!=209;
   let arguments:List<Int>=branch when{id<=205=>List<Int>[1,1],id==206||id==209=>List<Int>[1],id==210=>List<Int>[2,0,0],else=>List<Int>[0]};
-  let dependencies:List<Int>=branch when{id==210=>List<Int>[1,10],id==205||id==209=>List<Int>[],id==207||id==208=>List<Int>[210],else=>List<Int>[1,5,210]};
+  let dependencies:List<Int>=branch when{id==210=>List<Int>[1,10],id==205||id==209=>List<Int>[],id==207||id==208=>List<Int>[210],else=>List<Int>[1,2,5,210]};
   entries=entries->append(Helper{id:id,stack:false,arguments:arguments,result:branch when{id==205||id==209=>0,else=>1},managedAllocation:allocating,mayFail:allocating,terminal:false,clobbers:List<Int>[0,1,2,6,7,8,9,10,11],dependencies:dependencies,roots:List<Int>[]});
  };entries
 };

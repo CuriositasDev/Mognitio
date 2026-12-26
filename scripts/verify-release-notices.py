@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import re
+from html.parser import HTMLParser
 from pathlib import Path
 import stat
 
@@ -35,6 +37,62 @@ def source_notices(source):
     return notices
 
 
+class VisibleNotice(HTMLParser):
+    """Retain prose, excluding HTML attributes, comments and non-prose containers."""
+    BLOCKED = {"pre", "code", "script", "style", "template"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.stack = []
+        self.parts = []
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        style = re.sub(r"\s+", "", attrs.get("style") or "").lower()
+        hidden = (any(item[1] for item in self.stack) or tag in self.BLOCKED
+                  or "hidden" in attrs or "display:none" in style or "visibility:hidden" in style)
+        if tag not in self.VOID:
+            self.stack.append((tag, hidden))
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        if not any(item[1] for item in self.stack):
+            self.parts.append(data)
+
+
+def visible_notice(body):
+    # Remove even an unterminated comment, rather than treating its contents as prose.
+    body = re.sub(r"<!--.*?(?:-->|$)", " ", body, flags=re.S)
+    lines = []
+    fence = None
+    for line in body.splitlines(keepends=True):
+        content = re.sub(r"^(?: {0,3}>[ \t]?)+", "", line)
+        content = re.sub(r"^ {0,3}(?:[-+*]|[0-9]+[.)])[ \t]+", "", content)
+        marker = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", content)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+        elif not re.match(r"(?: {4}|\t)", content):
+            lines.append(line)
+    prose = "".join(lines)
+    # Equal backtick runs delimit inline code, including multiline code spans.
+    prose = re.sub(r"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)", " ", prose)
+    parser = VisibleNotice()
+    parser.feed(prose)
+    parser.close()
+    return " ".join(parser.parts)
+
+
 def verify_release(source, release):
     source_notices(source)
     version = (source / "VERSION").read_text().strip()
@@ -42,8 +100,10 @@ def verify_release(source, release):
         raise ValueError("Unsupported formal release version")
     if (release.get("isDraft") is not True or release.get("tagName") != "v" + version):
         raise ValueError("Expected the versioned draft release")
-    body = release.get("body") or ""
-    if "[MIT License](" + LICENSE_URL.format(version=version) + ")" not in body or COPYRIGHT + "." not in body:
+    body = visible_notice(release.get("body") or "")
+    expected = "[MIT License](" + LICENSE_URL.format(version=version) + ")"
+    link = r"(?<![!\\])" + re.escape(expected)
+    if not re.search(link, body) or COPYRIGHT + "." not in body:
         raise ValueError("Draft must link the exact versioned MIT license and approved year/owner")
 
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Release graph, frozen input and packaging controls. Requires a clean checkout."""
 import argparse
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -172,6 +173,19 @@ class Release(unittest.TestCase):
             with self.assertRaises(ValueError):
                 payload_identity(left)
             path.write_bytes(saved)
+        # Same bytes, different inode. Reject every pair, including C1/D2
+        # and aliases between consecutive outputs of the same generation chain.
+        images = [graph / role / "compiler" for graph in (first, second) for role in "BCD"]
+        for original, alias in combinations(images, 2):
+            with self.subTest(original=original, alias=alias):
+                saved = alias.with_suffix(".saved")
+                alias.rename(saved)
+                try:
+                    alias.hardlink_to(original)
+                    with self.assertRaisesRegex(ValueError, "Shared compiler"):
+                        prerelease.verify_release_chains(first, left, second, right)
+                finally:
+                    saved.replace(alias)
         edges = second / "generations.json"
         saved = edges.read_bytes()
         for change in ("missing", "parent", "series", "receipt"):
@@ -186,6 +200,22 @@ class Release(unittest.TestCase):
                 prerelease.verify_release_chains(first, left, second, right)
             edges.write_bytes(saved)
             (second / "C/generation.json").write_bytes(canonical(json.loads(saved)["C"]) + b"\n")
+        # Mutating the archive and its staging tree together must not redefine
+        # the installer bytes or mode fixed by the compiler inventory.
+        original_bundle = PACKAGE.__globals__["write_bundle"]
+        for change in ("mode", "bytes"):
+            def altered_bundle(bundle, target):
+                installer = bundle / "install.py"
+                if change == "mode":
+                    installer.chmod(0o755)
+                else:
+                    installer.write_bytes(installer.read_bytes() + b"\n# changed installer\n")
+                original_bundle(bundle, target)
+            output = self.root / ("altered-" + change)
+            with self.subTest(archive_installer=change), \
+                    patch.dict(PACKAGE.__globals__, write_bundle=altered_bundle), self.assertRaises(ValueError):
+                PACKAGE(argparse.Namespace(**{**args, "output": output}))
+            self.assertFalse((output / "manifest.json").exists())
         os.umask(0o077)
         PACKAGE(argparse.Namespace(**args))
         manifest = json.loads((args["output"] / "manifest.json").read_bytes())
@@ -194,6 +224,107 @@ class Release(unittest.TestCase):
         for item in manifest["artifacts"]:
             info = file_info(args["output"] / item["filename"])
             self.assertEqual((info["sha256"], info["size"]), (item["sha256"], item["size"]))
+
+
+class PackagingReview(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_installer_inputs_match_frozen_attributes(self):
+        source = self.root / "source"
+        installers = ("packaging/install.py", "packaging/install.sh", "scripts/package-toolchain.py")
+        inventory = []
+        for name in installers:
+            target = source / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((ROOT / name).read_bytes())
+            target.chmod(0o755 if name.endswith(".sh") else 0o644)
+            info = file_info(target)
+            inventory.append(dict(path=name, bytes=info["size"], sha256=info["sha256"], mode=info["mode"]))
+        (source / "VERSION").write_text("2.0.1\n")
+        candidate = self.root / "payload"
+        candidate.mkdir()
+        identity = dict(schema=2, version="2.0.1", inputs=dict(mode="release"))
+        (candidate / "identity.json").write_bytes(canonical(identity))
+        (candidate / "inventory.json").write_bytes(canonical(inventory))
+        args = argparse.Namespace(payload=candidate, output=self.root / "output", rc_graph=None,
+                                  rc_compare_graph=None, rc_compare_payload=None,
+                                  release_graph=self.root / "E1", release_compare_graph=self.root / "E2",
+                                  release_compare_payload=self.root / "C2")
+        with patch.dict(PACKAGE.__globals__, ROOT=source), \
+                patch.object(payload, "payload_identity", return_value=identity), \
+                patch.object(prerelease, "verify_release_chains", side_effect=RuntimeError("preflight passed")):
+            # Unmodified regular files must reach the graph gate.
+            for name in installers:
+                target = source / name
+                target.chmod(target.stat().st_mode | 0o020)  # Group-writable checkout.
+            with self.assertRaisesRegex(RuntimeError, "preflight passed"):
+                PACKAGE(args)
+            for name in installers[:2]:
+                target = source / name
+                for change in ("executable", "symlink", "length", "bytes", "directory"):
+                    with self.subTest(name=name, change=change):
+                        row = next(row for row in inventory if row["path"] == name)
+                        saved = target.read_bytes()
+                        if change == "executable":
+                            target.chmod(row["mode"] ^ 0o111)
+                        elif change == "symlink":
+                            backup = source / "saved-installer"
+                            backup.write_bytes(saved)
+                            backup.chmod(row["mode"])
+                            target.unlink()
+                            target.symlink_to(backup)
+                        elif change == "bytes":
+                            target.write_bytes(b"!" + saved[1:])
+                        elif change == "directory":
+                            target.unlink()
+                            target.mkdir()
+                        else:
+                            row["bytes"] += 1
+                            (candidate / "inventory.json").write_bytes(canonical(inventory))
+                        try:
+                            with self.assertRaises(ValueError):
+                                PACKAGE(args)
+                            self.assertFalse(args.output.exists())
+                        finally:
+                            if target.is_dir():
+                                target.rmdir()
+                            elif target.is_symlink():
+                                target.unlink()
+                            target.write_bytes(saved)
+                            target.chmod(row["mode"])
+                            if change == "length":
+                                row["bytes"] -= 1
+                                (candidate / "inventory.json").write_bytes(canonical(inventory))
+
+    def test_required_notices_are_visible_prose(self):
+        checker = runpy.run_path(str(ROOT / "scripts/verify-release-notices.py"))
+        required = ("[MIT License](https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE) "
+                    "Copyright (c) 2026 CuriositasDev.")
+        previous = required.replace("v2.0.1", "v2.0.0")
+        valid = dict(isDraft=True, tagName="v2.0.1", body=required)
+        checker["verify_release"](ROOT, valid)
+        checker["verify_release"](ROOT, dict(valid, body="<!-- " + previous + " -->\n\n" + required))
+        hidden = ("<!-- " + required + " -->", "<!-- " + required,
+                  "```markdown\n" + required + "\n```", "~~~\n" + required + "\n~~~",
+                  "    " + required, "`" + required + "`", "``" + required + "``",
+                  "<pre>" + required + "</pre>", "<code>" + required + "</code>",
+                  "<div hidden>" + required + "</div>",
+                  "> ```markdown\n> " + required + "\n> ```",
+                  "- ```markdown\n  " + required + "\n  ```",
+                  '<span title="' + required + '">example</span>')
+        for fragment in hidden:
+            for body in (fragment, previous + "\n\n" + fragment):
+                with self.subTest(body=body), self.assertRaises(ValueError):
+                    checker["verify_release"](ROOT, dict(valid, body=body))
+        # Escaped markup and images do not provide the required license link.
+        for fragment in ("!" + required, "\\" + required,
+                         required.replace("MIT License", "MIT<!-- stale --> License"),
+                         required.replace("Copyright", "<!-- Copyright") + " -->"):
+            with self.subTest(body=fragment), self.assertRaises(ValueError):
+                checker["verify_release"](ROOT, dict(valid, body=fragment))
 
 
 if __name__ == "__main__":

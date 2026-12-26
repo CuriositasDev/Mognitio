@@ -10,6 +10,7 @@ import re
 import runpy
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tarfile
 import sys
@@ -19,6 +20,24 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_frozen_file(path, row, *, checkout=False):
+    """Check input attributes before copying and after distribution extraction."""
+    attributes = path.lstat()
+    mode = stat.S_IMODE(attributes.st_mode)
+    if checkout:
+        # freeze.py records Git's executable bit, independent of checkout umask.
+        mode = 0o755 if mode & 0o111 else 0o644
+    if (not stat.S_ISREG(attributes.st_mode) or mode != row["mode"]
+            or attributes.st_size != row["bytes"] or sha(path) != row["sha256"]):
+        raise ValueError("Distribution input differs from its frozen source: " + row["path"])
+
+
+def verify_installers(directory, sources):
+    for name in ("install.py", "install.sh"):
+        verify_frozen_file(directory / name, sources["packaging/" + name])
+
 
 def normalize_permissions(root):
     """Export readable data and traversable directories, independent of umask."""
@@ -76,8 +95,7 @@ def run(args):
         identity = payload_identity(payload)
         sources = {r["path"]: r for r in json.loads((payload / "inventory.json").read_bytes())}
         for member in ("packaging/install.py", "packaging/install.sh", "scripts/package-toolchain.py"):
-            if sha(ROOT / member) != sources[member]["sha256"]:
-                raise ValueError("Distribution input differs from its frozen source: " + member)
+            verify_frozen_file(ROOT / member, sources[member], checkout=True)
         dependencies = "libc6 (>= 2.38), libstdc++6, python3 (>= 3.12), util-linux"
     elif schema == 1:
         version = identity["inputs"]["baseVersion"]
@@ -106,8 +124,7 @@ def run(args):
         if frozen["inputs"] != identity["inputs"]:
             raise ValueError("Release input identity mismatch")
         checker = "scripts/verify-release-notices.py"
-        if sha(ROOT / checker) != sources[checker]["sha256"]:
-            raise ValueError("Notice checker differs from the frozen inputs")
+        verify_frozen_file(ROOT / checker, sources[checker], checkout=True)
         notices = runpy.run_path(str(ROOT / checker))
         notices["verify_payload"](ROOT, payload)
         deb_version = version
@@ -137,6 +154,8 @@ def run(args):
         for name in ("install.py", "install.sh"):
             shutil.copy2(ROOT / "packaging" / name, bundle / name)
         normalize_permissions(bundle)
+        if schema == 2:
+            verify_installers(bundle, sources)
         bundle_file = args.output / ("mognitio-" + version + "-linux-amd64.tar.gz")
         write_bundle(bundle, bundle_file)
         deb = staging / "deb"
@@ -173,6 +192,7 @@ def run(args):
             unpacked_bundle.mkdir()
             with tarfile.open(bundle_file, "r:gz") as archive:
                 archive.extractall(unpacked_bundle, filter=verified_member)
+            verify_installers(unpacked_bundle / "mognitio", sources)
             unpacked_deb = staging / "unpacked-deb"
             subprocess.run(["dpkg-deb", "--extract", deb_file, unpacked_deb], check=True)
             for extracted in (unpacked_bundle / "mognitio/payload",

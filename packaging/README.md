@@ -3,9 +3,20 @@
 ## Build 2.0.1
 
 Use a clean Linux amd64 checkout with Git, Python 3.12+, bubblewrap with user
-namespaces, GNU time and dpkg-deb. The CLI, runner, stdio language server and
-local MCP server share a self-hosted compiler. The packages require CPython
+namespaces, GNU time, dpkg-query and dpkg-deb. The CLI, runner, stdio language
+server and local MCP server share a self-hosted compiler. The packages require CPython
 3.12+, glibc, libstdc++ and util-linux on Ubuntu 24.04 or 26.04 amd64.
+
+Use Ubuntu's system Python and its packaged standard library for generation.
+The sandbox mounts individual runtime files and no host directory under /usr.
+Keep output graphs and payloads outside /usr/bin, /usr/lib,
+/usr/lib64 and their aliases. Run the isolation check with
+`python3 -IB tests/mgnc/v200-beta-isolation.py`.
+
+Draft verification and its staging tests require `python3-markdown-it` from
+Ubuntu. Run them with `/usr/bin/python3`. The rendered draft must contain a
+visible MIT License link to the tag's LICENSE and the approved copyright line.
+The installed packages and payload checks do not require a Markdown parser.
 
 The formal producer is the signed 2.0.0 distribution identified by
 `packaging/release-seed.json`. Both its source commit and build identifier are
@@ -51,7 +62,7 @@ An offline installation provides lib/mognitio/current/LICENSE under its prefix.
 With SEED19 pointing to the verified 1.9.0 payload, check the migration,
 editor profile and read-only tools before using a release candidate:
 
-    python3 -IB tests/mgnc/v201-release-staging.py --producer-payload "$SEED1/mognitio/payload" --manifest "$MANIFEST"
+    /usr/bin/python3 -IB tests/mgnc/v201-release-staging.py --producer-payload "$SEED1/mognitio/payload" --manifest "$MANIFEST"
     for n in 1 2; do
         python3 -IB tests/mgnc/v200-beta-generations.py --release --graph "$OUT/graph$n" \
             --payload "$OUT/payload$n" --seed-payload "$SEED19" --output "$OUT/checks$n" || exit 1

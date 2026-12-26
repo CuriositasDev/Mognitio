@@ -299,6 +299,31 @@ class PackagingReview(unittest.TestCase):
                                 row["bytes"] -= 1
                                 (candidate / "inventory.json").write_bytes(canonical(inventory))
 
+    def test_rendered_draft_links_and_prose(self):
+        verify = runpy.run_path(str(ROOT / "scripts/verify-release-notices.py"))["verify_release"]
+        url = "https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE"
+        old = url.replace("2.0.1", "2.0.0")
+        link = f"[MIT License]({url})"
+        copyright = "Copyright (c) 2026 CuriositasDev."
+        required = f"{link} {copyright}"
+        draft = dict(isDraft=True, tagName="v2.0.1")
+        verify(ROOT, dict(draft, body=f"[MIT License][terms] {copyright}\n\n[terms]: {url}"))
+        verify(ROOT, dict(draft, body=f'{required}\n\n[logo]: img.png "unused"'))
+        for body in (
+            f'[MIT License]({old})\n\n[logo]: example.png "{required}"',
+            f'{link}\n\n[logo]: example.png\n  "{copyright}"',
+            f'{link}\n\n[logo](example.png "{copyright}")',
+            f'[MIT License][terms] {copyright}\n\n[terms]: {old}\n[terms]: {url}',
+            f'[Other]({url}) [MIT License]({old}) {copyright}',
+            f'[docs]({old} "{required}")',
+            f'{link}\n\n<!-- {copyright}',
+            f'{link} <span hidden>{copyright}</span>',
+            f'<span hidden>{link}</span> {copyright}',
+            f'{link} ![{copyright}](img.png)',
+        ):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                verify(ROOT, dict(draft, body=body))
+
     def test_required_notices_are_visible_prose(self):
         checker = runpy.run_path(str(ROOT / "scripts/verify-release-notices.py"))
         required = ("[MIT License](https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE) "

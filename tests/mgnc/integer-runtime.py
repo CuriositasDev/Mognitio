@@ -122,7 +122,14 @@ class Emitted:
             if target == 10:
                 data.extend(b'\x48\x89\xea')  # RDX = construct frame for probes.
             address = ctypes.cast(callback, ctypes.c_void_p).value
-            data.extend(b'\x49\xbb'+struct.pack('<Q', address)+b'\x41\xff\xe3')
+            data.extend(b'\x49\xbb'+struct.pack('<Q', address))
+            if target == 10:
+                # Allocation arrives via call; tail-jump with its return address.
+                data.extend(b'\x41\xff\xe3')
+            else:
+                # Failure edges jump from different stack depths. Establish a
+                # SysV call frame for libffi and trap if the callback returns.
+                data.extend(b'\x48\x83\xe4\xf0\x41\xff\xd3\x0f\x0b')
         wrappers = []
         context = struct.pack('<Q', ctypes.addressof(self.context))
         for target in range(200, 209):
@@ -426,7 +433,7 @@ def verify_scratch(records):
 def verify_failures(records):
     checks = 0
     cases = [('small-map', 1), ('large-map', 1), ('busy-map', 1), ('invalid-state', 2),
-             ('misaligned-held', 2)]
+             ('misaligned-held', 2), ('fast-zero', 5), ('wide-zero', 5)]
     cases += [(f'{point}-{error}', 1 if error == errno.ENOMEM else 2)
               for point in ('discard', 'release') for error in (errno.ENOMEM, errno.EINVAL)]
     for case, target in cases:
@@ -441,6 +448,11 @@ def verify_failures(records):
             if case.startswith('discard') or case in ('busy-map', 'misaligned-held'):
                 calculate(emitted, 0, *small)
                 emitted.events.clear()
+            if case.endswith('zero'):
+                # Enter the same failure stub both before and after the common prologue.
+                left, buffer = encode(1 if case == 'fast-zero' else small[0])
+                emitted.operations[3](left, encode(0)[0])
+                os._exit(99)
             if case.endswith('map'):
                 emitted.map_failure = True
                 if case == 'busy-map':
@@ -482,7 +494,9 @@ def verify_cleanup_failures(records):
     for ownership in ('first', 'reused', 'large', 'discarded', 'reentry'):
         for error in ((0,) if ownership in ('first', 'reused') else (0, errno.ENOMEM, errno.EINVAL)):
             cases.append((ownership, error))
-    cases += [(kind, 0) for kind in ('result-small', 'result-large', 'bad-kind', 'bad-length', 'bad-base', 'bad-state')]
+    cases += [(kind, 0) for kind in ('result-small', 'result-large', 'bad-kind', 'bad-length',
+                                    'bad-base', 'bad-state', 'bad-reclassified',
+                                    'bad-overlap-held', 'bad-overlap-busy')]
     for case, error in cases:
         reader, writer = os.pipe()
         child = os.fork()
@@ -510,6 +524,14 @@ def verify_cleanup_failures(records):
                     common_frame = ctypes.c_uint64.from_address(construct_frame).value
                     if case == 'bad-kind':
                         ctypes.c_uint64.from_address(common_frame-232).value = 3
+                    elif case == 'bad-reclassified':
+                        # The base and mapped length still look valid for a private page.
+                        ctypes.c_uint64.from_address(common_frame-232).value = 2
+                    elif case.startswith('bad-overlap'):
+                        # A registered page inside a multi-page mapping is also protected.
+                        base = ctypes.c_uint64.from_address(common_frame-104).value
+                        emitted.context[32] = base + 4096
+                        emitted.context[33] = 1 if case == 'bad-overlap-held' else 2
                     elif case == 'bad-length':
                         ctypes.c_uint64.from_address(common_frame-112).value += 4096
                     elif case == 'bad-base':
@@ -521,7 +543,10 @@ def verify_cleanup_failures(records):
                 emitted.force_resource_failure()
                 emitted.unmap_failure = error
                 emitted.unmap_skip = int(case == 'discarded')
-            calculate(emitted, 2, *(large if case in ('large', 'discarded', 'result-large', 'bad-kind', 'bad-length', 'bad-base') else small))
+            use_large = case in ('large', 'discarded', 'result-large', 'bad-kind', 'bad-length',
+                                 'bad-base', 'bad-overlap-held', 'bad-overlap-busy')
+            calculate(emitted, 2, *(large if use_large else small))
+            os.write(writer, json.dumps(dict(events=emitted.events, state=emitted.context[32:34])).encode())
             os._exit(99)
         os.close(writer)
         payload = os.read(reader, 65536)
@@ -535,6 +560,11 @@ def verify_cleanup_failures(records):
         attempts = [event for event in events if event[0].startswith('unmap')]
         if case in ('first', 'reused'):
             assert not attempts and result['state'][1] == 1
+        elif case == 'bad-reclassified' or case.startswith('bad-overlap'):
+            assert [event[0] for event in events] == ['map'], events
+            offset = 0 if case == 'bad-reclassified' else 4096
+            assert events[0][2] == 4096 + offset
+            assert result['state'] == [events[0][1] + offset, 1 if case == 'bad-overlap-held' else 2]
         elif case.startswith(('result', 'bad')):
             assert not attempts
         else:

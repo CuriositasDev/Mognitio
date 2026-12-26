@@ -11,7 +11,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 GENERATOR = r'''namespace Mgnc;
-use Mgnc\Data\{Paged,empty,push,lookup,Diagnostic,Span};
+use Mgnc\Data\{Paged,empty,push,lookup,Diagnostic,Span,number};
 use Mgnc\Machine\{Code,Record,flush};
 use Mgnc\WholeNativeData\{Native,Layouts};
 use Mgnc\WholeNativeStartup\{entryStack,acquireContext,contextBytes};
@@ -35,6 +35,14 @@ let exercise:Function(Int,Int,Int):Result<Unit,Diagnostic>=function(globals:Int,
  var site:Int=0;loop while(site<code->records->count){let record:Record=try lookup<Record>(code->records,site);branch when{record->kind==5&&record->target==176=>{break;},else=>unit};site=site+1;};
  loop over(List<Int>[-8,2,12,18] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);try require(rejected(verify(p,change(code,site+position,record->value-16,record->target))),span,"context mutant rejected");};
  try require(rejected(verify(p,change(code,site,0,128))),span,"missing ABI identifier rejected");
+ // Every fixed-context store must retain its exact ABI displacement. In
+ // particular, globalMask must never overwrite either integer scratch word.
+ loop over(List<Int>[17,-1,5,7,9,11,13,15,19,21,23] as position:Int){
+  let record:Record=try lookup<Record>(code->records,site+position);
+  loop over(List<Int>[256,264] as scratch:Int){try require(rejected(verify(p,change(code,site+position,scratch,record->target))),span,"startup context store redirected to scratch "+number(scratch));};
+ };
+ loop over(List<Int>[4,8,16] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);try require(rejected(verify(p,change(code,site+position,record->value,record->target+1))),span,"startup table reference target");};
+ loop over(List<Int>[26,32] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);loop over(List<Int>[256,264] as scratch:Int){try require(rejected(verify(p,change(code,site+position,scratch,record->target))),span,"startup signal buffer overlaps scratch");};};
  branch when{mode==2=>{let record:Record=try lookup<Record>(code->records,site+37);try require(rejected(verify(p,change(code,site+37,256,record->target))),span,"suite scratch overlap rejected");},else=>unit};
  Result<Unit,Diagnostic>::Ok(unit)
 };
@@ -65,7 +73,7 @@ let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
  try require((try contextBytes(268435421,1,0))==2147483648&&(try contextBytes(0,268435418,32))==2147483648,span,"last signed displacement");
  try require(badSize(268435422,0,0)&&badSize(0,268435423,0)&&badSize(0,268435419,32)&&badSize(-1,0,0)&&badSize(0,-1,0)&&badSize(0,0,8)&&badSize(0,0,-8),span,"invalid context extent");
  try exercise(268435421,1,0);try exercise(0,268435418,2);
- discard writeStdout("V201_CONTEXT_OK startup=29 modes=3 page-boundaries=18 mutants=184 extent=9\n");Result<Unit,Diagnostic>::Ok(unit)
+ discard writeStdout("V201_CONTEXT_OK startup=29 modes=3 page-boundaries=18 mutants=1025 extent=9\n");Result<Unit,Diagnostic>::Ok(unit)
 };
 let main:Function(List<String>):Int=function(args:List<String>):Int{branch on test(){Result<Unit,Diagnostic>::Ok(value:Unit)=>0,Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{discard writeStdout(error->message+"\n");1}}};
 '''

@@ -39,14 +39,16 @@ def source_notices(source):
 
 class VisibleNotice(HTMLParser):
     """Retain prose, excluding HTML attributes, comments and non-prose containers."""
-    BLOCKED = {"pre", "code", "script", "style", "template"}
+    BLOCKED = {"pre", "code", "script", "style", "template", "details", "title", "textarea"}
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
             "param", "source", "track", "wbr"}
 
-    def __init__(self):
-        super().__init__(convert_charrefs=False)
+    def __init__(self, license_url):
+        super().__init__()
+        self.license_url = license_url
         self.stack = []
         self.parts = []
+        self.linked = False
 
     def handle_starttag(self, tag, attributes):
         attrs = dict(attributes)
@@ -54,43 +56,22 @@ class VisibleNotice(HTMLParser):
         hidden = (any(item[1] for item in self.stack) or tag in self.BLOCKED
                   or "hidden" in attrs or "display:none" in style or "visibility:hidden" in style)
         if tag not in self.VOID:
-            self.stack.append((tag, hidden))
+            label = (len(self.parts) if tag == "a" and not hidden
+                     and attrs.get("href") == self.license_url else None)
+            self.stack.append((tag, hidden, label))
 
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
+                label = self.stack[index][2]
+                if label is not None and self.parts[label:] == ["MIT License"]:
+                    self.linked = True
                 del self.stack[index:]
                 break
 
     def handle_data(self, data):
         if not any(item[1] for item in self.stack):
             self.parts.append(data)
-
-
-def visible_notice(body):
-    # Remove even an unterminated comment, rather than treating its contents as prose.
-    body = re.sub(r"<!--.*?(?:-->|$)", " ", body, flags=re.S)
-    lines = []
-    fence = None
-    for line in body.splitlines(keepends=True):
-        content = re.sub(r"^(?: {0,3}>[ \t]?)+", "", line)
-        content = re.sub(r"^ {0,3}(?:[-+*]|[0-9]+[.)])[ \t]+", "", content)
-        marker = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", content)
-        if fence is not None:
-            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
-                fence = None
-            continue
-        if marker:
-            fence = marker[1]
-        elif not re.match(r"(?: {4}|\t)", content):
-            lines.append(line)
-    prose = "".join(lines)
-    # Equal backtick runs delimit inline code, including multiline code spans.
-    prose = re.sub(r"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)", " ", prose)
-    parser = VisibleNotice()
-    parser.feed(prose)
-    parser.close()
-    return " ".join(parser.parts)
 
 
 def verify_release(source, release):
@@ -100,10 +81,14 @@ def verify_release(source, release):
         raise ValueError("Unsupported formal release version")
     if (release.get("isDraft") is not True or release.get("tagName") != "v" + version):
         raise ValueError("Expected the versioned draft release")
-    body = visible_notice(release.get("body") or "")
-    expected = "[MIT License](" + LICENSE_URL.format(version=version) + ")"
-    link = r"(?<![!\\])" + re.escape(expected)
-    if not re.search(link, body) or COPYRIGHT + "." not in body:
+    # Only draft checks need a Markdown renderer. Installed payload and
+    # source checks must also work on a minimal system without this package.
+    from markdown_it import MarkdownIt
+    markdown = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+    notice = VisibleNotice(LICENSE_URL.format(version=version))
+    notice.feed(markdown.render(release.get("body") or ""))
+    # Do not flush an unfinished HTML comment into visible text at EOF.
+    if not notice.linked or not any(COPYRIGHT + "." in part for part in notice.parts):
         raise ValueError("Draft must link the exact versioned MIT license and approved year/owner")
 
 

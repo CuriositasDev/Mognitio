@@ -48,8 +48,9 @@ paths = sys.argv[1:sys.argv.index("--")]
 for path in paths:
     if os.path.lexists(path):
         raise SystemExit("Original bootstrap input visible inside sandbox")
-if os.path.isdir("/usr/local") and os.listdir("/usr/local"):
-    raise SystemExit("Local installation visible inside sandbox")
+if (set(os.listdir("/usr")) != {"bin", "lib", "lib64"}
+        or set(os.listdir("/usr/bin")) != {"python3", "sh", "time"}):
+    raise SystemExit("Unexpected system path visible inside sandbox")
 args = sys.argv[sys.argv.index("--") + 1:]
 with open("/work/start-ns", "x") as stamp:
     stamp.write(str(time.monotonic_ns()))
@@ -151,35 +152,53 @@ def measure(invocation, work):
     return usage
 
 
+def check_generation_paths(*paths):
+    # Reserve the sandbox OS paths, including aliases through /bin and /lib.
+    for path in paths:
+        resolved = path.resolve()
+        if any(resolved.is_relative_to(base) for base in ("/usr/bin", "/usr/lib", "/usr/lib64")):
+            raise ValueError("Bootstrap path overlaps the system runtime: " + str(path))
+
+
+def runtime_mounts():
+    """Bind individual Ubuntu amd64 runtime files, never host directories."""
+    python = Path("/usr/bin/python3")
+    stdlib = Path("/usr/lib") / python.resolve().name
+    # Use the distribution inventory so even a local install under the
+    # standard library cannot introduce another compiler or its cache.
+    files = subprocess.check_output(
+        ["/usr/bin/dpkg-query", "-L", "lib" + stdlib.name + "-minimal",
+         "lib" + stdlib.name + "-stdlib"], text=True, env={"LC_ALL": "C"})
+    paths = {Path(line) for line in files.splitlines() if line.endswith((".py", ".so"))}
+    paths = {p for p in paths if p.is_relative_to(stdlib) and not p.is_symlink()}
+    paths.update((python, Path("/usr/bin/sh"), Path("/usr/bin/time"),
+                  Path("/usr/lib64/ld-linux-x86-64.so.2")))
+    lib = Path("/usr/lib/x86_64-linux-gnu")
+    paths.update(lib / name for name in (
+        "libc.so.6", "libm.so.6", "libz.so.1", "libexpat.so.1", "libgcc_s.so.1",
+        "libstdc++.so.6", "libcrypto.so.3", "libbz2.so.1.0", "liblzma.so.5",
+        "libzstd.so.1", "libffi.so.8"))
+    mounts = []
+    for path in sorted(paths):
+        source = path.resolve(strict=True)
+        if not source.is_file():
+            raise ValueError("Expected a runtime file: " + str(path))
+        mounts.extend(["--ro-bind", source, path])
+    return mounts
+
+
 def generate(seed, work, command, isolate, original_producer, forbidden=()):
     if not isolate:
         subprocess.run([seed / "bin/mgn", *command], cwd=work / "inputs", check=True,
                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(work)})
         return
-    # Expose the selected producer, frozen inputs and OS only. In particular C
-    # cannot reopen A or an installed compiler via the host filesystem.
+    check_generation_paths(work)
     launcher = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
-                "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+                *runtime_mounts(), "--symlink", "usr/bin", "/bin",
                 "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                 "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
                 "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
                 "--setenv", "LC_ALL", "C.UTF-8"]
-    # /usr is the only host tree exposed wholesale. Mask the real locations
-    # both while bootstrapping B and when B takes over to build C.
-    # Offline installs may use any prefix below /usr/local, including
-    # payloads not named on the command line. Hide the entire local tree.
-    directories = {path for path in (Path("/usr/local"), Path("/usr/lib/mognitio"),
-                                     Path("/usr/lib/sbcl")) if path.is_dir()}
-    directories.update(path for path in (original_producer, ROOT, seed, work.parent)
-                       if path.is_relative_to("/usr"))
-    hidden = []
-    for path in sorted(directories):
-        if not any(path.is_relative_to(parent) for parent in hidden):
-            launcher.extend(["--tmpfs", path])
-            hidden.append(path)
-    for path in map(Path, ("/usr/bin/mgn", "/usr/bin/mognitio-lsp", "/usr/bin/sbcl")):
-        if path.exists() and not any(path.is_relative_to(parent) for parent in hidden):
-            launcher.extend(["--ro-bind", "/dev/null", path])
     invocation = [*launcher, "--ro-bind", seed, "/producer", "--bind", work, "/work",
                     "--ro-bind", work / "inputs", "/work/inputs", "--chdir", "/work/inputs",
                     "--", "/usr/bin/python3", "-I", "-S", "-c", VERIFY_ISOLATION,
@@ -193,6 +212,8 @@ def build(seed, graph, destination, mode, isolate, *, series=None, verification=
     triple = mode in ("rc", "release")
     if mode not in ("beta-development", "beta", "rc", "release") or (triple and not isolate):
         raise ValueError("Invalid generation options")
+    if isolate:
+        check_generation_paths(graph, destination)
     if mode == "release":
         if series not in ("E1", "E2") or verification is None:
             raise ValueError("Release generation requires a series and the signed 2.0.0 manifest")

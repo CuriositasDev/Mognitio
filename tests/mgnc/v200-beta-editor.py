@@ -101,7 +101,7 @@ def parity(payload, root, manifest, dependency, saved, version):
     # Check the live project while both services are running.
     src = root / "src"
     source_paths = set(src.rglob("*"))
-    env = {"TMPDIR": str(src)} if version == "2.0.0" else {}
+    env = {"TMPDIR": str(src)} if version in ("2.0.0", "2.0.1") else {}
     with patch.dict(os.environ, env):
         peer = protocol.Peer(root=root, capabilities=CAPS)
     mcp = subprocess.Popen([cli, "mcp", manifest], cwd="/", stdin=subprocess.PIPE,
@@ -201,7 +201,7 @@ def main():
     protocol.PAYLOAD = payload
     version = json.loads((payload / "identity.json").read_bytes())["version"]
     if args.release:
-        assert version == "2.0.0"
+        assert version == "2.0.1"
     elif args.rc:
         assert version == "2.0.0-rc.2"
     else:

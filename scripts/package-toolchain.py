@@ -91,14 +91,16 @@ def run(args):
     else:
         raise ValueError("Unsupported payload format")
     version = identity["version"]
-    release = version == "2.0.0"
+    release = version in ("2.0.0", "2.0.1")
+    if release and version != (ROOT / "VERSION").read_text().strip():
+        raise ValueError("Payload version differs from the frozen VERSION")
     graphs = tuple(getattr(args, key, None) for key in
                    ("release_graph", "release_compare_graph", "release_compare_payload"))
     rc_paths = (args.rc_graph, args.rc_compare_graph, args.rc_compare_payload)
     if release:
         if (schema != 2 or identity["inputs"]["mode"] != "release"
                 or any(rc_paths) or not all(graphs)):
-            raise ValueError("2.0.0 requires both release graphs and their selected payloads")
+            raise ValueError("Formal releases require both release graphs and their selected payloads")
         from tools.selfhost.prerelease import verify_release_chains
         frozen = verify_release_chains(graphs[0].resolve(), payload, graphs[1].resolve(), graphs[2].resolve())
         if frozen["inputs"] != identity["inputs"]:
@@ -189,12 +191,13 @@ def run(args):
                         if path.split("/")[0] != "DEBIAN"}
                 if payload_tree(unpacked_deb) != data:
                     raise ValueError("Debian wrapper, documentation or payload mismatch")
-                for field, value in (("Package", "mognitio"), ("Version", "2.0.0-1"),
+                for field, value in (("Package", "mognitio"), ("Version", version + "-1"),
                                      ("Architecture", "amd64"), ("Depends", dependencies)):
                     actual = subprocess.check_output(["dpkg-deb", "-f", deb_file, field], text=True).strip()
                     if actual != value:
                         raise ValueError("Debian control field mismatch: " + field)
-                for previous in ("1.9.0-1", "2.0.0~rc.2-1"):
+                for previous in (("1.9.0-1", "2.0.0-1") if version == "2.0.1"
+                                 else ("1.9.0-1", "2.0.0~rc.2-1")):
                     subprocess.run(["dpkg", "--compare-versions", previous, "lt", deb_version + "-1"], check=True)
         manifest = {"schema": 1, "identity": identity,
                     "artifacts": [{"filename": p.name, "size": p.stat().st_size, "sha256": sha(p)}

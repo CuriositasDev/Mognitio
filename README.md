@@ -140,7 +140,9 @@ Or run an example straight from a compiler checkout:
   read-only project tools via `mgn mcp <manifest>`. See the
   [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
   before moving a project from 1.x, and the
-  [2.0.0 build guide](packaging/README.md#build-200) to reproduce the toolchain.
+  [2.0.0 build guide](https://github.com/CuriositasDev/Mognitio/blob/v2.0.0/packaging/README.md#build-200) to reproduce the toolchain.
+- **In development:** [2.0.1](packaging/README.md#build-201) reuses a bounded
+  workspace for integer arithmetic in each runtime context.
 - **Previous release:** 1.9.0, with signed 64-bit ordinary integers. Its
   [verification record](verification/v1.9.0-release.md) remains available.
 - **Compatibility:** backward source compatibility is guaranteed within

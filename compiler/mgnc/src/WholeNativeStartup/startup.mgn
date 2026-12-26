@@ -22,9 +22,17 @@ public let entryStack:Function(Code,Bool):Code=function(initial:Code,callable:Bo
   code=mov(code,12,7);code=constant(code,5,4,8);
  },else=>{code=mov(code,12,4);}};immediate(code,15,0)
 };
+// Keep the final byte addressable by every signed 32-bit displacement.
+public let contextBytes:Function(Int,Int,Int):Result<Int,Diagnostic>=function(globals:Int,modules:Int,extra:Int):Result<Int,Diagnostic>{
+ let span:Span=Span{start:0,end:0,line:1,column:1};
+ try require(globals>=0&&modules>=0&&(extra==0||extra==32),span,"native context table extent");
+ let used:Int=contextSize+(globals+modules)*8+extra;
+ try require(contextSize+globals*8<=2147483647&&used<=2147483648,span,"native context displacement range");
+ Result<Int,Diagnostic>::Ok(((used+4095)/4096)*4096)
+};
 public let acquireContext:Function(Code,Native,Int,Int):Result<Code,Diagnostic>=function(initial:Code,plan:Native,extra:Int,onFailure:Int):Result<Code,Diagnostic>{
  let span:Span=Span{start:0,end:0,line:1,column:1};
- try require(plan->abiRevision==runtimeRevision&&runtimeRevision==3,span,"runtime and value ABI generation");try require(plan->globals->count<134217600&&plan->moduleCount<134217600,span,"native global table size");let size:Int=((contextSize+plan->globals->count*8+plan->moduleCount*8+extra+4095)/4096)*4096;
+ try require(plan->abiRevision==runtimeRevision&&runtimeRevision==4,span,"runtime and value ABI generation");let size:Int=try contextBytes(plan->globals->count,plan->moduleCount,extra);
  var code:Code=initial;
  code=immediate(code,0,9);code=immediate(code,7,0);code=immediate(code,6,size);code=immediate(code,2,3);code=immediate(code,10,34);code=immediate(code,8,-1);code=immediate(code,9,0);code=raw(code,List<Int>[15,5]);code=constant(code,7,0,-4095);code=jump(code,List<Int>[15,131],onFailure);code=mov(code,15,0);code=store(code,15,216,12);
  code=symbol(code,0,abiRevisionLabel);code=load(code,0,0,0);code=constant(code,7,0,runtimeRevision);code=jump(code,List<Int>[15,133],2);

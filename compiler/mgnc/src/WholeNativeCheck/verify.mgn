@@ -1,4 +1,5 @@
 namespace Mgnc\WholeNativeCheck;
+use Mgnc\WholeABI\{revision as runtimeRevision,contextSize,integerScratchBase,integerScratchState};
 use Mgnc\WholeIntegerPoolCheck\{verify as integerPool};
 use Mgnc\WholeIntegerPool\{Constant};
 use Mgnc\WholeRuntimeTypeCheck\{verify as runtimeTypeIds};
@@ -59,7 +60,7 @@ public let verifyInitialization:Function(Native,Int,List<Int>,List<Int>):Result<
  Result<Unit,Diagnostic>::Ok(unit)
 };
 public let verify:Function(SemanticProject,Project,Native):Result<Unit,Diagnostic>=function(semantic:SemanticProject,source:Project,plan:Native):Result<Unit,Diagnostic>{
- let span:Span=Span{start:0,end:0,line:1,column:1};try require(plan->abiRevision==3,span,"native private value ABI revision");let headers:Headers=semantic->state->types->headers;
+ let span:Span=Span{start:0,end:0,line:1,column:1};try require(plan->abiRevision==4,span,"native private value ABI revision");try require(runtimeRevision==4&&contextSize==272&&integerScratchBase==256&&integerScratchState==264,span,"native runtime context layout");try require(plan->globals->count>=0&&plan->moduleCount>=0&&272+plan->globals->count*8<=2147483647&&272+(plan->globals->count+plan->moduleCount)*8<=2147483648,span,"native context displacement range");let headers:Headers=semantic->state->types->headers;
  discard try dispatchEdges(semantic,source,plan->concrete);try dispatchCanonical(plan->concrete);try require(plan->dispatchTables->count==plan->concrete->pairs->count,span,"dispatch table label membership");try runtimeTypeIds(plan->concrete,plan->runtimeTypes);try closures(plan->concrete,plan->closures);try layouts(plan->concrete,plan->layouts);
  try require(plan->procedures->count==plan->concrete->instances->count&&plan->moduleCount==headers->modules->count,span,"native procedure/module membership");
  try integerPool(plan);var labels:Map=create();loop over(plan->integers->pages->append(plan->integers->tail) as page:List<Constant>){loop over(page as entry:Constant){labels=try claim(labels,entry->label,plan->nextLabel,span);};};var used:Map=create();var owner:Int=0;var literalCount:Int=0;var constructorCount:Int=0;

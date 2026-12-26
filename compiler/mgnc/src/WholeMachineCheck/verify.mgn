@@ -1,4 +1,5 @@
 namespace Mgnc\WholeMachineCheck;
+use Mgnc\WholeContextCheck\{verify as contextLayout};
 use Mgnc\WholeIntegerPoolMachine\{Reference,Fragment,LabelIndex,Fragments,indexLabels,indexed as integerPoolMachine,fragment};
 use Mgnc\WholeContractMachine\{verify as contracts,indexed as contractsIndexed};
 use Mgnc\WholeDirectoryMachine\{verify as directory};
@@ -171,7 +172,8 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
  loop over(plan->constructors->pages->append(plan->constructors->tail) as page:List<Constructor>){loop over(page as item:Constructor){callable=try put(callable,item->entry,1);};};
 
  try require(labelIndex->owned,span,"machine label ownership");
- let abiPosition:Int=try get(labels,abiRevisionLabel);try require(plan->abiRevision==3&&abiPosition>=0,span,"machine private value ABI membership");let abiWord:Record=try lookup<Record>(code->records,abiPosition+1);let afterABI:Record=try lookup<Record>(code->records,abiPosition+2);try require(abiWord->kind==4&&abiWord->bytes->length()==0&&abiWord->value==3&&afterABI->kind==1&&afterABI->target==descriptorTableLabel,span,"machine private value ABI revision data");
+ try contextLayout(plan,code);
+ let abiPosition:Int=try get(labels,abiRevisionLabel);try require(plan->abiRevision==4&&abiPosition>=0,span,"machine private value ABI membership");let abiWord:Record=try lookup<Record>(code->records,abiPosition+1);let afterABI:Record=try lookup<Record>(code->records,abiPosition+2);try require(abiWord->kind==4&&abiWord->bytes->length()==0&&abiWord->value==4&&afterABI->kind==1&&afterABI->target==descriptorTableLabel,span,"machine private value ABI revision data");
  loop over(entries as helper:Helper){try require((try get(labels,helper->id))>=0,span,"unlinked runtime helper");};
  loop over(plan->globals->pages->append(plan->globals->tail) as page:List<Global>){loop over(page as value:Global){branch when{value->standard!=""=>{try standardAllocations(plan,code,labels,value,span);},else=>unit};};};
  var machinePage1:Int=0;loop while(machinePage1<=code->records->pages->length()){let page:List<Record>=try recordPage(code,machinePage1);machinePage1=machinePage1+1;var recordCursor2:Int=0;loop while(recordCursor2<page->length()){let record:Record=try atList<Record>(page,recordCursor2);recordCursor2=recordCursor2+1;

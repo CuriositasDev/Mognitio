@@ -19,7 +19,7 @@ def verify(graph, payload, seed, output, rc=False, release=False):
     identity = payload_identity(payload)
     channel = "release" if release else "rc.2" if rc else "beta"
     mode = "rc" if rc else channel
-    expected = "2.0.0" if release else "2.0.0-" + channel
+    expected = "2.0.1" if release else "2.0.0-" + channel
     assert identity["version"] == expected and identity["inputs"] == frozen["inputs"]
     assert identity["inputs"]["mode"] == mode
     triple = rc or release

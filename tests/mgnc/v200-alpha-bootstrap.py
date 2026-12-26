@@ -85,7 +85,7 @@ def main():
         candidate = candidate.resolve()
     for version, payload in [('seed', seed)] + ([(channel, candidate)] if candidate else []):
         identity = json.loads((payload / 'identity.json').read_text())
-        expected_version = '2.0.0' if channel == 'release' else '2.0.0-' + channel
+        expected_version = '2.0.1' if channel == 'release' else '2.0.0-' + channel
         assert identity['version'] == ('1.9.0' if version == 'seed' else expected_version), identity['version']
         if version == 'seed':
             lock = json.loads((ROOT / 'packaging/alpha-seed.json').read_text())

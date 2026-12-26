@@ -27,9 +27,13 @@ static uint64_t* add(uint64_t*heap,size_t *cursor,uint64_t*bitmap,size_t size,si
 }
 static void leaf(uint64_t*p){p[3]=1;p[4]=3;((uint32_t*)(p+5))[0]=7;((uint32_t*)(p+5))[1]=0;((uint32_t*)(p+5))[2]=17;}
 int main(void){
- uint64_t context[32]={0},arena[8]={0},bitmap[16]={0};uint64_t*heap=aligned_alloc(16,4096);memset(heap,0,4096);size_t cursor=0;
+ struct {uint64_t before;uint64_t words[34];uint64_t after;} guarded={0};
+ uint64_t *context=guarded.words;guarded.before=0x76543210abcdef01ULL;guarded.after=0x12345678fedcba09ULL;context[33]=2;
+ uint64_t arena[8]={0},bitmap[16]={0};uint64_t*heap=aligned_alloc(16,4096);memset(heap,0,4096);size_t cursor=0;
  uint64_t *big=add(heap,&cursor,bitmap,56,0),*globalbig=add(heap,&cursor,bitmap,56,0),*rawonly=add(heap,&cursor,bitmap,56,0),*bufferbig=add(heap,&cursor,bitmap,56,0);
  leaf(big);leaf(globalbig);leaf(rawonly);leaf(bufferbig);
+ // A real pointer lookalike in the scratch word must never become a GC root.
+ context[32]=(uintptr_t)rawonly;
  uint64_t*productbig=add(heap,&cursor,bitmap,56,0),*variantbig=add(heap,&cursor,bitmap,56,0),*boxbig=add(heap,&cursor,bitmap,56,0),*closurebig=add(heap,&cursor,bitmap,56,0);leaf(productbig);leaf(variantbig);leaf(boxbig);leaf(closurebig);
  uint64_t *product=add(heap,&cursor,bitmap,56,1);product[3]=(uintptr_t)productbig;product[4]=0;product[5]=(uintptr_t)rawonly;product[6]=19;
  uint64_t *buffer=add(heap,&cursor,bitmap,64,2);buffer[3]=3;buffer[4]=0;buffer[5]=15;buffer[6]=(uintptr_t)bufferbig;buffer[7]=1;
@@ -60,6 +64,7 @@ int main(void){
  gc_test(context);
  assert(big[1]==3&&globalbig[1]==3&&boxbig[1]==3&&rawonly[1]==1&&context[10]==3);
  uint64_t emptyMap[]={0};frame[2]=(uintptr_t)emptyMap;gc_test(context);assert(context[10]==0);
+ assert(guarded.before==0x76543210abcdef01ULL&&guarded.after==0x12345678fedcba09ULL&&context[32]==(uintptr_t)rawonly&&context[33]==2);
  puts("GC_NATIVE_TAGGED_OK immediate/global/frame/product/variant/box/closure/buffer/raw/multiword/legacy");free(heap);return 0;
 }
 '''

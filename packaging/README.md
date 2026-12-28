@@ -13,10 +13,12 @@ Keep output graphs and payloads outside /usr/bin, /usr/lib,
 /usr/lib64 and their aliases. Run the isolation check with
 `python3 -IB tests/mgnc/v200-beta-isolation.py`.
 
-Draft verification and its staging tests require `python3-markdown-it` from
-Ubuntu. Run them with `/usr/bin/python3`. The rendered draft must contain a
-visible MIT License link to the tag's LICENSE and the approved copyright line.
-The installed packages and payload checks do not require a Markdown parser.
+Before and after signing, the workflows fetch `isDraft`, `tagName`, and
+`descriptionHTML` from the same GitHub Release node. The rendered draft
+must contain a visible MIT License link to the tagged LICENSE and the
+approved copyright line. Missing HTML fails verification. For offline
+staging tests, supply these fields in a JSON fixture. Local notice verification
+requires only the Python standard library.
 
 The formal producer is the signed 2.0.0 distribution identified by
 `packaging/release-seed.json`. Both its source commit and build identifier are

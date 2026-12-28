@@ -79,14 +79,16 @@ def verify_release(source, release):
     version = (source / "VERSION").read_text().strip()
     if version not in ("2.0.0", "2.0.1"):
         raise ValueError("Unsupported formal release version")
-    if (release.get("isDraft") is not True or release.get("tagName") != "v" + version):
+    if (not isinstance(release, dict) or release.get("isDraft") is not True
+            or release.get("tagName") != "v" + version):
         raise ValueError("Expected the versioned draft release")
-    # Only draft checks need a Markdown renderer. Installed payload and
-    # source checks must also work on a minimal system without this package.
-    from markdown_it import MarkdownIt
-    markdown = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+    # Trust the rendering from the same GitHub Release node as the draft
+    # state and tag. Local Markdown dialects can expose discarded footnotes.
+    html = release.get("descriptionHTML")
+    if not isinstance(html, str) or not html.strip():
+        raise ValueError("Expected GitHub-rendered draft descriptionHTML")
     notice = VisibleNotice(LICENSE_URL.format(version=version))
-    notice.feed(markdown.render(release.get("body") or ""))
+    notice.feed(html)
     # Do not flush an unfinished HTML comment into visible text at EOF.
     if not notice.linked or not any(COPYRIGHT + "." in part for part in notice.parts):
         raise ValueError("Draft must link the exact versioned MIT license and approved year/owner")
@@ -115,7 +117,8 @@ def verify_payload(source, payload, copyright_file=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT)
-    parser.add_argument("--release-json", type=Path)
+    parser.add_argument("--release-json", type=Path,
+                        help="GitHub Release node with isDraft, tagName and descriptionHTML")
     parser.add_argument("--payload", type=Path)
     parser.add_argument("--copyright", type=Path)
     args = parser.parse_args()

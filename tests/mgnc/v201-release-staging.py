@@ -86,13 +86,13 @@ class Release(unittest.TestCase):
 
     def test_versioned_draft_notices(self):
         checker = runpy.run_path(str(ROOT / "scripts/verify-release-notices.py"))
-        body = ("[MIT License](https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE) "
+        body = ("<a href=\"https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE\">MIT License</a> "
                 "Copyright (c) 2026 CuriositasDev.")
-        record = dict(isDraft=True, tagName="v2.0.1", body=body)
+        record = dict(isDraft=True, tagName="v2.0.1", descriptionHTML=body)
         checker["verify_release"](ROOT, record)
         for changes in (dict(isDraft=False), dict(tagName="v2.0.0"),
-                        dict(body=body.replace("v2.0.1", "v2.0.0")),
-                        dict(body=body.replace("CuriositasDev.", "AnotherOwner."))):
+                        dict(descriptionHTML=body.replace("v2.0.1", "v2.0.0")),
+                        dict(descriptionHTML=body.replace("CuriositasDev.", "AnotherOwner."))):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 checker["verify_release"](ROOT, dict(record, **changes))
 
@@ -299,57 +299,58 @@ class PackagingReview(unittest.TestCase):
                                 row["bytes"] -= 1
                                 (candidate / "inventory.json").write_bytes(canonical(inventory))
 
+    def test_unreferenced_footnote_does_not_count(self):
+        verify = runpy.run_path(str(ROOT / "scripts/verify-release-notices.py"))["verify_release"]
+        url = "https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE"
+        old = url.replace("2.0.1", "2.0.0")
+        # GitHub drops the unreferenced definition, leaving only the stale link.
+        draft = dict(isDraft=True, tagName="v2.0.1",
+                     body=(f"[MIT License]({old})\n\n"
+                           f"[^terms]: [MIT License]({url}) Copyright (c) 2026 CuriositasDev."))
+        for html in (f'<p dir="auto"><a href="{old}">MIT License</a></p>', "", None, 42):
+            with self.subTest(html=html), self.assertRaises(ValueError):
+                verify(ROOT, dict(draft, descriptionHTML=html))
+        with self.assertRaises(ValueError):
+            verify(ROOT, draft)
+
     def test_rendered_draft_links_and_prose(self):
         verify = runpy.run_path(str(ROOT / "scripts/verify-release-notices.py"))["verify_release"]
         url = "https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE"
         old = url.replace("2.0.1", "2.0.0")
-        link = f"[MIT License]({url})"
+        link = f'<a href="{url}">MIT License</a>'
         copyright = "Copyright (c) 2026 CuriositasDev."
         required = f"{link} {copyright}"
         draft = dict(isDraft=True, tagName="v2.0.1")
-        verify(ROOT, dict(draft, body=f"[MIT License][terms] {copyright}\n\n[terms]: {url}"))
-        verify(ROOT, dict(draft, body=f'{required}\n\n[logo]: img.png "unused"'))
-        for body in (
-            f'[MIT License]({old})\n\n[logo]: example.png "{required}"',
-            f'{link}\n\n[logo]: example.png\n  "{copyright}"',
-            f'{link}\n\n[logo](example.png "{copyright}")',
-            f'[MIT License][terms] {copyright}\n\n[terms]: {old}\n[terms]: {url}',
-            f'[Other]({url}) [MIT License]({old}) {copyright}',
-            f'[docs]({old} "{required}")',
-            f'{link}\n\n<!-- {copyright}',
+        verify(ROOT, dict(draft, descriptionHTML=f'<p dir="auto">{link}.<br>\n{copyright}</p>'))
+        verify(ROOT, dict(draft, descriptionHTML=f'<!-- old -->\n<p>{required}</p>'))
+        # Rendered output of stale references, image alt text and link titles.
+        previous = link.replace(url, old)
+        for html in (
+            previous, link, f"{previous} {copyright}",
+            f'<a href="{url}">Other</a> {previous} {copyright}',
+            f'<a href="{old}" title="{copyright}">docs</a> {link}',
+            f'{link} <img alt="{copyright}" src="img.png">',
+            f'<img alt="MIT License" src="{url}"> {copyright}',
+            f'[MIT License]({url}) {copyright}',
+            f'{link} <!-- {copyright}', f'{link} <!-- {copyright} -->',
             f'{link} <span hidden>{copyright}</span>',
             f'<span hidden>{link}</span> {copyright}',
-            f'{link} ![{copyright}](img.png)',
+            required.replace("MIT License", "MIT<!-- stale --> License"),
         ):
-            with self.subTest(body=body), self.assertRaises(ValueError):
-                verify(ROOT, dict(draft, body=body))
-
-    def test_required_notices_are_visible_prose(self):
-        checker = runpy.run_path(str(ROOT / "scripts/verify-release-notices.py"))
-        required = ("[MIT License](https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/LICENSE) "
-                    "Copyright (c) 2026 CuriositasDev.")
-        previous = required.replace("v2.0.1", "v2.0.0")
-        valid = dict(isDraft=True, tagName="v2.0.1", body=required)
-        checker["verify_release"](ROOT, valid)
-        checker["verify_release"](ROOT, dict(valid, body="<!-- " + previous + " -->\n\n" + required))
-        hidden = ("<!-- " + required + " -->", "<!-- " + required,
-                  "```markdown\n" + required + "\n```", "~~~\n" + required + "\n~~~",
-                  "    " + required, "`" + required + "`", "``" + required + "``",
-                  "<pre>" + required + "</pre>", "<code>" + required + "</code>",
-                  "<div hidden>" + required + "</div>",
-                  "> ```markdown\n> " + required + "\n> ```",
-                  "- ```markdown\n  " + required + "\n  ```",
-                  '<span title="' + required + '">example</span>')
-        for fragment in hidden:
-            for body in (fragment, previous + "\n\n" + fragment):
-                with self.subTest(body=body), self.assertRaises(ValueError):
-                    checker["verify_release"](ROOT, dict(valid, body=body))
-        # Escaped markup and images do not provide the required license link.
-        for fragment in ("!" + required, "\\" + required,
-                         required.replace("MIT License", "MIT<!-- stale --> License"),
-                         required.replace("Copyright", "<!-- Copyright") + " -->"):
-            with self.subTest(body=fragment), self.assertRaises(ValueError):
-                checker["verify_release"](ROOT, dict(valid, body=fragment))
+            with self.subTest(html=html), self.assertRaises(ValueError):
+                verify(ROOT, dict(draft, descriptionHTML=html))
+        for fragment in (
+            f"<!-- {required} -->", f"<!-- {required}",
+            f"<pre>{required}</pre>", f"<code>{required}</code>",
+            f"<blockquote><pre><code>{required}</code></pre></blockquote>",
+            f"<ul><li><code>{required}</code></li></ul>",
+            f"<div hidden>{required}</div>", f"<details>{required}</details>",
+            f'<div style="display: none">{required}</div>',
+            f'<span title=\'{required}\'>example</span>',
+        ):
+            for html in (fragment, previous + fragment):
+                with self.subTest(html=html), self.assertRaises(ValueError):
+                    verify(ROOT, dict(draft, descriptionHTML=html))
 
 
 if __name__ == "__main__":

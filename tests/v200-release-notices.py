@@ -42,7 +42,7 @@ class NoticeTests(unittest.TestCase):
         (self.source / "VERSION").write_text("2.0.0\n")
         url = notices.LICENSE_URL.format(version="2.0.0")
         self.release = dict(isDraft=True, tagName="v2.0.0",
-                            body=f"[MIT License]({url})\n{notices.COPYRIGHT}.")
+                            descriptionHTML=f'<a href="{url}">MIT License</a><br>{notices.COPYRIGHT}.')
 
     def test_matching_payload_and_draft(self):
         notices.verify_payload(self.source, self.payload, self.copyright)
@@ -59,7 +59,8 @@ class NoticeTests(unittest.TestCase):
     def test_wrong_release_link_year_and_state(self):
         for old, new in [("v2.0.0", "main"), ("2026", "2025"), ("CuriositasDev", "placeholder")]:
             with self.subTest(new=new), self.assertRaises(ValueError):
-                notices.verify_release(self.source, dict(self.release, body=self.release["body"].replace(old, new)))
+                html = self.release["descriptionHTML"].replace(old, new)
+                notices.verify_release(self.source, dict(self.release, descriptionHTML=html))
         with self.assertRaises(ValueError):
             notices.verify_release(self.source, dict(self.release, isDraft=False))
 

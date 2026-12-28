@@ -427,6 +427,6 @@ internal bindings, with no public CLI or environment-variable switches.
 
 ## License
 
-Mognitio 2.0.0 is distributed under the [MIT License](LICENSE).
+Mognitio is distributed under the [MIT License](LICENSE).
 See [third-party notices](packaging/native/NOTICES.txt) and the
 [AsmJit license](packaging/native/ASMJIT-LICENSE.txt) for the bundled adapter.

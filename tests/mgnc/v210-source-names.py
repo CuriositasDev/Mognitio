@@ -146,6 +146,47 @@ class SourceNames(unittest.TestCase):
         self.assertEqual(timed["unanalyzed"], 1)
         self.assertEqual(timed["tokens"], {first: [[0, 1, 1, 0]], second: []})
 
+    def test_rootless_timeout_reaches_supervisor_with_completed_source(self):
+        first, second = self.good.as_uri(), self.good.with_name("other.mgn").as_uri()
+        current = {"root": None, "sources": {first: "a", second: "b"}}
+        now, deadline = 0.0, 10.0
+
+        def request(compiler, build, profile, *, path, timeout, **kwargs):
+            nonlocal now
+            if Path(path).read_text() == "a":
+                now += 0.25
+                return Reply("analysis", ("syntax", "T", "0", "0", "1", "1", "0",
+                                          "D", "0", "parse", "first error", "1", "0", "1"))
+            now += timeout
+            raise TimeoutError()
+
+        with patch("tools.lsp.server.selectors.DefaultSelector"), patch("tools.lsp.server.MemoryBudget"), \
+                patch.object(NativeServer, "log"):
+            server = NativeServer(self.root, {}, "compiler", None)
+        server.state, server.snapshot = "running", current
+        server.documents = {uri: {"version": 1} for uri in current["sources"]}
+        sent = []
+        server.send = sent.append
+        worker = Mock(returncode=0)
+        server.worker = (worker, server.generation, deadline)
+        with patch("time.monotonic", lambda: now), patch.object(analysis, "request", request):
+            result = analysis.analyze("compiler", "build", server.generation, self.root / "job", current,
+                                      deadline=deadline)
+            # The second request consumed its allowance. Delivery still takes time.
+            now += 0.1
+            server.events.put((worker, server.generation, json.dumps(result), ""))
+            server.supervise()
+
+        self.assertEqual(server.result["tokens"], {first: [[0, 1, 1, 0]], second: []})
+        diagnostics = {m["params"]["uri"]: m["params"]["diagnostics"] for m in sent
+                       if m["method"] == "textDocument/publishDiagnostics"}
+        self.assertEqual([row["message"] for row in diagnostics[first]], ["first error"])
+        self.assertEqual(diagnostics[second], [])
+        warnings = [m["params"]["message"] for m in sent if m["method"] == "window/showMessage"]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("time budget", warnings[0])
+        self.assertIn("1 source.", warnings[0])
+
     def test_expired_deadline_skips_compiler(self):
         current = {"root": str(self.root), "manifest": "bad", "sources": {"src/main.mgn": "x"}}
         with patch.object(analysis, "request") as request:

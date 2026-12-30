@@ -164,12 +164,12 @@ class BoundaryTests(unittest.TestCase):
         server.documents={a:{"version":5,"text":"a"},b:{"version":2,"text":"b"}}
         server.sent=[];server.send=server.sent.append
         old=SimpleNamespace(returncode=0)
-        server.worker=(old,5,time.monotonic())
+        server.worker=(old,5,time.monotonic() + 10)
         old.terminate=lambda:None;old.poll=lambda:0
         server.document("textDocument/didChange",{"textDocument":{"uri":b,"version":3},"contentChanges":[{"text":"new b"}]})
         self.assertEqual(server.documents[a]["version"],5)
         current=SimpleNamespace(returncode=0)
-        server.worker=(current,6,time.monotonic())
+        server.worker=(current,6,time.monotonic() + 10)
         server.snapshot={"root":None,"sources":{a:"a",b:"new b"}}
         server.mapping={};server.modifier_mapping={};server.published=set();server.refresh=False
         accepted={"diagnostics":[],"tokens":{}}

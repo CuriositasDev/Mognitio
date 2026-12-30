@@ -10,7 +10,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.selfhost.client import WorkerError, decimal, request
 
-# Leave time in the generation budget to serialize and project the primary error.
+# Leave time to deliver the primary error and any completed syntax results.
 RECOVERY_RESERVE = 1.0
 SYNTAX_BATCH = 128
 FILE_DIAGNOSTICS = 200
@@ -197,7 +197,7 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
 def analyze(compiler, build, generation, directory, snapshot, *, deadline=None):
     if deadline is None:
         deadline = time.monotonic() + 10
-    recovery_deadline = deadline - RECOVERY_RESERVE
+    syntax_deadline = deadline - RECOVERY_RESERVE
     sources = snapshot["sources"]
     names = {}
     texts = {name:text.encode("utf-8", "strict") for name, text in sources.items()}
@@ -208,7 +208,7 @@ def analyze(compiler, build, generation, directory, snapshot, *, deadline=None):
         return result
 
     def query(profile, path, batch=None):
-        limit = deadline if batch is None else recovery_deadline
+        limit = deadline if profile == "analysis" else syntax_deadline
         remaining = limit - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Analysis generation deadline exceeded")
@@ -261,7 +261,7 @@ def analyze(compiler, build, generation, directory, snapshot, *, deadline=None):
                         batch_root = directory / f"syntax-{group}-{start}"
                         aliases = {}
                         for index, member in enumerate(members[start:start + SYNTAX_BATCH]):
-                            check_deadline(recovery_deadline)
+                            check_deadline(syntax_deadline)
                             alias = f"{index:03d}.mgn"
                             snapshot_file(batch_root, alias, sources[member])
                             aliases[alias] = member

@@ -34,6 +34,7 @@ class Snapshot:
     digest: str
     files: dict
     stamps: dict
+    directories: dict
 
 
 def capture(root_fd, build, *, previous=None, deadline=None):
@@ -41,7 +42,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
     end = time.monotonic() + 5
     if deadline is not None:
         end = min(end, deadline)
-    files, stamps, seen = {}, {}, set()
+    files, stamps, directories, seen = {}, {}, {}, set()
     entries = total = 0
 
     def check_limit(condition=False):
@@ -126,8 +127,13 @@ def capture(root_fd, build, *, previous=None, deadline=None):
     def inventory(parent, leaf, path, before, depth):
         nonlocal entries
         check_limit(depth > 64)
+        identity = before.st_dev, before.st_ino
+        if previous is not None and path in previous.directories:
+            changed(previous.directories[path] != identity)
         if not stat.S_ISDIR(before.st_mode):
+            changed(previous is not None)
             raise ToolError("project_invalid")
+        directories[path] = identity
         with opened(parent, leaf, before) as fd:
             names = directory_entries(fd)
             entries += len(names)
@@ -144,6 +150,8 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                         children = inventory(fd, name, current, info, depth + 1)
                         selected[name] = info, children
                     elif not stat.S_ISREG(info.st_mode):
+                        # A successful earlier inventory could not contain a link or special file.
+                        changed(previous is not None)
                         raise ToolError("project_invalid")
                     elif name.endswith(".mgn"):
                         record(current, info)
@@ -173,7 +181,10 @@ def capture(root_fd, build, *, previous=None, deadline=None):
             changed(previous.stamps.keys() != stamps.keys())
         read(root_fd, MANIFEST, MANIFEST, manifest)
         read(root_fd, "src", "src", source, tree)
-    except (OSError, UnicodeError) as error:
+    except UnicodeError as error:
+        changed(previous is not None)
+        raise ToolError("project_invalid") from error
+    except OSError as error:
         raise ToolError("project_invalid") from error
     digest = hashlib.sha256()
     for part in (build.encode(), files[MANIFEST]):
@@ -184,7 +195,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
             digest.update(len(part).to_bytes(8, "big"))
             digest.update(part)
     check_limit()
-    return Snapshot(digest.hexdigest(), files, stamps)
+    return Snapshot(digest.hexdigest(), files, stamps, directories)
 
 
 def byte_position(data, position):

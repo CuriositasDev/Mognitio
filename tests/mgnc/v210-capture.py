@@ -107,6 +107,33 @@ class Capture(unittest.TestCase):
                     self.check_error("snapshot_changed", queries.query, self.fd, "compiler", "build", name, {})
                     self.assertEqual(self.capture().digest, self.snapshot.digest)
 
+    def test_directory_substitution_and_invalid_names_between_captures(self):
+        original = self.root / "src"
+        moved = self.root / "moved"
+        for action in ("move", "link", "invalid"):
+            def analyze(*args, **kwargs):
+                if action == "invalid":
+                    (original / os.fsdecode(b"bad\xff.txt")).touch()
+                else:
+                    original.rename(moved)
+                    if action == "link":
+                        original.symlink_to(moved)
+                    else:
+                        original.mkdir()
+                        (moved / "main.mgn").rename(self.source)
+                return {}, True, False
+
+            with self.subTest(action=action), patch.object(queries, "analyze", analyze):
+                self.check_error("snapshot_changed", queries.query, self.fd, "compiler", "build", "project.inspect", {})
+            if action == "move":
+                moved.rmdir()
+                self.assertEqual(self.capture().digest, self.snapshot.digest)
+            else:
+                self.check_error("project_invalid", self.capture)
+                if action == "link":
+                    original.unlink()
+                    moved.rename(original)
+
     def test_inspection_and_index_share_copy_and_deadline(self):
         calls = []
         now = 100

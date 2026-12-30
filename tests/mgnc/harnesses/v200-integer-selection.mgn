@@ -1,5 +1,6 @@
 namespace Mgnc;
 use Mgnc\Data\{Paged,Diagnostic,empty,push,lookup};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\WholePipeline\{prepare};
@@ -40,8 +41,8 @@ let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
   "var local:Int=1;local=2;discard x!=local;discard x==18446744073709551617;"+
   "discard x<y;discard x<=y;discard x>y;discard x>=y;discard x+y;x-y};"+
   "let main:Function(List<String>):Int=function(args:List<String>):Int{check(0,1)};";
- let input:SourceUnit=SourceUnit{path:"input.mgn",displayPath:"input.mgn",relativePath:"input.mgn",expectedNamespace:"",text:source};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){
+ let input:SourceUnit=SourceUnit{owner:"",path:"input.mgn",displayPath:"input.mgn",relativePath:"input.mgn",expectedNamespace:"",text:source};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){
   Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,
   Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}
  };

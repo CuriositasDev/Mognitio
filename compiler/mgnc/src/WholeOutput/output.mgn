@@ -15,8 +15,13 @@ let parent:Function(String):String=function(path:String):String{
 // Snapshot only the inputs here; output filesystem validation follows compilation.
 public let capture:Function(ProjectInput):Result<Snapshot,InputError>=function(input:ProjectInput):Result<Snapshot,InputError>{
  var files:List<Identity>=List<Identity>[];
+ var index:Int=0;
  branch when{input->manifestPath!=""=>{files=files->append(Identity{path:input->manifestPath,value:(try inspect(input->manifestPath))->identity,text:input->manifestText});},else=>unit};
  loop over(input->sources as source:SourceUnit){files=files->append(Identity{path:source->path,value:(try inspect(source->path))->identity,text:source->text});};
+ loop over(input->identities as original:FileIdentity){
+  let file:Identity=branch on files->at(index){Result<Identity,IndexError>::Ok(value:Identity)=>value,Result<Identity,IndexError>::Err(error:IndexError)=>panic{"snapshot membership"}};
+  branch when{original!=file->value=>{return Result<Snapshot,InputError>::Err(failure(2,file->path,"io","input changed during capture"));},else=>unit};index=index+1;
+ };
  Result<Snapshot,InputError>::Ok(Snapshot{files:files})
 };
 public let verifyProfile:Function(ProjectInput,Snapshot,String,Bool):Result<Unit,InputError>=function(input:ProjectInput,snapshot:Snapshot,output:String,ordinary:Bool):Result<Unit,InputError>{

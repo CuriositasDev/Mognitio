@@ -16,7 +16,7 @@ from tools.runner.supervisor import supervise
 CHILD = """
 import os, struct, sys
 def event(sequence, tag, stage=0, kind=0, site=(1<<64)-1):
-    return struct.pack('<IHHQQIIQ',0x544e474d,4,tag,0,sequence,stage,kind,site)
+    return struct.pack('<IHHQQIIQ',0x544e474d,5,tag,0,sequence,stage,kind,site)
 def ready():
     os.write(3,event(0,1))
     assert os.read(4,1)==b'\\x01'
@@ -29,7 +29,7 @@ def enter():
 class TransportTests(unittest.TestCase):
     def child(self, body, outcome=None, application=None, diagnostic=None):
         if outcome is None:
-            outcome = Outcome(0, 2)
+            outcome = Outcome(0, 2, (4,2))
         supervise(sys.executable, ["-c", CHILD + "\n" + body], outcome,
                   application or (lambda stream, data: self.fail(repr((stream, data)))),
                   diagnostic or (lambda data: self.fail(repr(data))))
@@ -55,7 +55,7 @@ class TransportTests(unittest.TestCase):
 for i in range(128):
     os.write(1,b'x'*8192)
     os.write(2,b'y'*8192)
-os.write(3,event(3,3,2,2))
+os.write(3,event(3,3,2,2,0))
 os.close(3)
 os.write(5,b'panic payload')
 sys.exit(4)""", application=lambda stream, data: outputs[stream].extend(data),
@@ -82,10 +82,10 @@ sys.exit(4)""", application=lambda stream, data: outputs[stream].extend(data),
             with self.subTest(order=order):
                 outcome = Outcome(0, 0)
                 stream = Events(outcome)
-                stream.feed(bytes.fromhex("4d474e5404000100") + bytes(24) + b"\xff"*8)
+                stream.feed(bytes.fromhex("4d474e5405000100") + bytes(24) + b"\xff"*8)
                 outcome.state = "running"
                 def record(seq, tag, stage):
-                    return (bytes.fromhex("4d474e540400") + tag.to_bytes(2,"little") + bytes(8)
+                    return (bytes.fromhex("4d474e540500") + tag.to_bytes(2,"little") + bytes(8)
                             + seq.to_bytes(8,"little") + stage.to_bytes(4,"little") + bytes(4) + b"\xff"*8)
                 stream.feed(record(1,2,1) + record(2,2,2))
                 status = None

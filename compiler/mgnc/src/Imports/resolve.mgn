@@ -66,6 +66,13 @@ public let resolve:Function(Headers):Result<Headers,InputError>=function(headers
    };
    branch when{target<0=>{return Result<Headers,InputError>::Err(sourceError(module->source,problem("semantic",imported->span,"Import requires another file's public declaration")));},else=>unit};
    let declaration:Declaration=branch on lookup<Declaration>(headers->declarations,target){Result<Declaration,Diagnostic>::Ok(value:Declaration)=>value,Result<Declaration,Diagnostic>::Err(error:Diagnostic)=>panic{"declaration arena invariant"}};
+   let provider:Module=branch on lookup<Module>(headers->modules,declaration->file){
+    Result<Module,Diagnostic>::Ok(value:Module)=>value,Result<Module,Diagnostic>::Err(error:Diagnostic)=>panic{"import provider invariant"}};
+   let owner:String=module->source->owner;let other:String=provider->source->owner;
+   branch when{owner!=""&&!provider->standard&&owner!=other=>{
+    let destination:String=branch when{other==""=>"application",else=>"dependency "+other};
+    return Result<Headers,InputError>::Err(sourceError(module->source,problem("semantic",imported->span,"dependency "+owner+" cannot import from "+destination)));
+   },else=>unit};
    branch when{declaration->file==file=>{return Result<Headers,InputError>::Err(sourceError(module->source,problem("semantic",imported->span,"Import requires another file's public declaration")));},
     reserved(imported->local)=>{return Result<Headers,InputError>::Err(sourceError(module->source,problem("semantic",imported->span,"reserved import name")));},else=>unit};
    loop over(visible as visibleId:Int){

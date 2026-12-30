@@ -10,7 +10,7 @@ use Mgnc\WholeNativeProfile\{validate};
 use Mgnc\WholePipeline\{prepare as prepareNative};
 use Mgnc\SuitePlan\{Suite,Mode,build};
 use Mgnc\WholeNativeEmit\{emitMode};
-use Mgnc\WholeMachineCheck\{verify};
+use Mgnc\WholeMachineCheck\{verifyMode};
 use Mgnc\Encode\{encode};
 use Mgnc\Machine\{Code};
 public type Prepared=product{native:Native;suite:Suite;};
@@ -23,9 +23,9 @@ public let prepare:Function(State,Paged<TestCase>):Result<Prepared,InputError>=f
  };
  let source:SemanticProject=SemanticProject{state:state,entry:first->declaration};try validate(source);
  let plan:Native=branch on prepareNative(source){Result<Native,Diagnostic>::Ok(value:Native)=>value,Result<Native,Diagnostic>::Err(error:Diagnostic)=>{return Result<Prepared,InputError>::Err(failure(error));}};
- let suite:Suite=branch on build(plan,cases){Result<Suite,Diagnostic>::Ok(value:Suite)=>value,Result<Suite,Diagnostic>::Err(error:Diagnostic)=>{return Result<Prepared,InputError>::Err(failure(error));}};
+ let suite:Suite=branch on build(plan,cases,state){Result<Suite,Diagnostic>::Ok(value:Suite)=>value,Result<Suite,Diagnostic>::Err(error:Diagnostic)=>{return Result<Prepared,InputError>::Err(failure(error));}};
  Result<Prepared,InputError>::Ok(Prepared{native:plan,suite:suite})
 };
 public let compile:Function(Prepared):Result<Bytes,Diagnostic>=function(prepared:Prepared):Result<Bytes,Diagnostic>{
- let code:Code=try emitMode(prepared->native,Mode::Testing(prepared->suite));try verify(prepared->native,code);encode(code)
+ let code:Code=try emitMode(prepared->native,Mode::Testing(prepared->suite));try verifyMode(prepared->native,code,Mode::Testing(prepared->suite));encode(code)
 };

@@ -1,6 +1,7 @@
 namespace Mgnc;
 use Mgnc\Data\{Paged,Diagnostic,Span,empty,push,lookup,problem};
 use Mgnc\Syntax\{Parent};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\WholeIR\{Project,Body,Block,Operation,Slot};
@@ -53,8 +54,8 @@ let mutate:Function(Project,Bool):Result<Project,Diagnostic>=function(project:Pr
 };
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
  let span:Span=Span{start:0,end:0,line:1,column:1};
- let source:SourceUnit=SourceUnit{path:"capture.mgn",displayPath:"capture.mgn",relativePath:"capture.mgn",expectedNamespace:"",text:"namespace App;\nvar value:Int=1;\nlet maker:Function():Function():Int=function():Function():Int{function():Int{value}};\nlet main:Function(List<String>):Int=function(args:List<String>):Int{maker()()-1};\n"};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
+ let source:SourceUnit=SourceUnit{owner:"",path:"capture.mgn",displayPath:"capture.mgn",relativePath:"capture.mgn",expectedNamespace:"",text:"namespace App;\nvar value:Int=1;\nlet maker:Function():Function():Int=function():Function():Int{function():Int{value}};\nlet main:Function(List<String>):Int=function(args:List<String>):Int{maker()()-1};\n"};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
  let original:Project=try lower(semantic);try verify(semantic,original);
  loop over(List<Bool>[false,true] as nested:Bool){
   let changed:Project=try mutate(original,nested);

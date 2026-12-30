@@ -87,8 +87,8 @@ type Case=product{text:String;success:Bool;};
 let main:Function(List<String>):Int=function(args:List<String>):Int{
  var index:Int=0;var failures:Int=0;
  loop over(CASES as test:Case){
-  let source:SourceUnit=SourceUnit{path:"case.mgn",displayPath:"case.mgn",relativePath:"case.mgn",expectedNamespace:"",text:test->text};
-  let input:ProjectInput=ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]};
+  let source:SourceUnit=SourceUnit{owner:"",path:"case.mgn",displayPath:"case.mgn",relativePath:"case.mgn",expectedNamespace:"",text:test->text};
+  let input:ProjectInput=ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]};
   let result:Result<SemanticProject,InputError>=analyze(input);
   let success:Bool=branch on result{Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>true,Result<SemanticProject,InputError>::Err(error:InputError)=>{
    branch when{test->success=>{discard writeStderr("case "+number(index)+": "+describe(error->path,error->diagnostic));},else=>unit};false}};

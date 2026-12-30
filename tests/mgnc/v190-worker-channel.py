@@ -56,13 +56,14 @@ def check(compiler, build):
         text = 'namespace App;\n// 🐈\n@test let ok:Function():Unit=function():Unit{assert true;};\n'
         file.write_text(text)
         checked = query("analysis", path=manifest, generation="3")
-        assert checked.status == "analysis" and checked.fields[:2] == ("checked", "T"), checked
+        assert checked.status == "analysis" and checked.fields[:5] == ("checked", "F", "0", "src/checks.mgn", "T"), checked
+        assert query("diagnostics", path=manifest, generation="3").fields == ("checked",)
         plan = query("tests", path=manifest)
         assert plan.status == "plan"
         assert plan.fields == ("1", "0", "src/checks.mgn", "App", "ok", str(text.encode().index(b"@"))), plan
         file.write_text("namespace App;\nlet unused:Int=true;\n")
         diagnostic = query("analysis", path=manifest, generation="4")
-        assert diagnostic.status == "analysis" and diagnostic.fields[:4] == ("partial", "D", "src/checks.mgn", "type"), diagnostic
+        assert diagnostic.status == "analysis" and diagnostic.fields[:7] == ("partial", "F", "0", "src/checks.mgn", "D", "0", "type"), diagnostic
         syntax = query("syntax", path=file, generation="4")
         assert syntax.fields[:2] == ("syntax", "T"), syntax
         file.write_text("namespace App;\nlet = ;\n")

@@ -11,6 +11,8 @@ use Mgnc\MathValue\{Integer,fits,small};
 use Mgnc\IntMap\{Map,create,get,put};
 use Mgnc\WholeChecks\{require};
 use Mgnc\Tables\{atList};
+use Mgnc\SuitePlan\{Mode};
+use Mgnc\WholeSiteMachine\{Bounds,bounds};
 public type Reference=product{offset:Int;kind:Int;target:Int;};
 let bytes:Function(Int,Int):List<Int>=function(value:Int,count:Int):List<Int>{var remaining:Int=value;var result:List<Int>=List<Int>[];var index:Int=0;loop while(index<count){let rem:Int=remaining%256;result=result->append(branch when{rem<0=>rem+256,else=>rem});remaining=remaining/256-branch when{rem<0=>1,else=>0};index=index+1;};result};
 let append:Function(List<Int>,List<Int>):List<Int>=function(left:List<Int>,right:List<Int>):List<Int>{var result:List<Int>=left;loop over(right as value:Int){result=result->append(value);};result};
@@ -24,15 +26,18 @@ public let indexLabels:Function(Code):Result<LabelIndex,Diagnostic>=function(cod
  var labels:Map=create();var owned:Bool=true;var ordinal:Int=0;
  var machinePage0:Int=0;loop while(machinePage0<=code->records->pages->length()){let page:List<Record>=try recordPage(code,machinePage0);machinePage0=machinePage0+1;loop over(page as record:Record){branch when{record->kind==1=>{let previous:Int=try get(labels,record->target);branch when{record->target>=code->nextLabel||previous>=0=>{owned=false;},else=>unit};labels=try put(labels,record->target,ordinal);},else=>unit};ordinal=ordinal+1;};};Result<LabelIndex,Diagnostic>::Ok(LabelIndex{labels:labels,owned:owned})
 };
-public let fragment:Function(Code,Map,Int,Int,Span):Result<Fragment,Diagnostic>=function(code:Code,labels:Map,start:Int,end:Int,span:Span):Result<Fragment,Diagnostic>{
- var cursor:Int=try get(labels,start);let limit:Int=try get(labels,end);try require(cursor>=0&&limit>cursor,span,"machine source region");cursor=cursor+1;
+public let fragmentRange:Function(Code,Int,Int,Span):Result<Fragment,Diagnostic>=function(code:Code,lo:Int,hi:Int,span:Span):Result<Fragment,Diagnostic>{
+ var cursor:Int=lo;let limit:Int=hi;try require(lo>0&&hi>lo,span,"machine source body region");
  var data:List<Int>=List<Int>[];var refs:List<Reference>=List<Reference>[];
  loop while(cursor<limit){let record:Record=try lookup<Record>(code->records,cursor);loop over(record->bytes as octet:Int){data=data->append(octet);};branch when{record->kind==2||record->kind==5=>{refs=refs->append(Reference{offset:data->length(),kind:record->kind,target:record->target});loop over(bytes(0,branch when{record->kind==2=>4,else=>8}) as octet:Int){data=data->append(octet);};},record->kind==3||record->kind==4=>{loop over(bytes(record->value,branch when{record->kind==3=>4,else=>8}) as octet:Int){data=data->append(octet);};},else=>unit};cursor=cursor+1;
  };Result<Fragment,Diagnostic>::Ok(Fragment{bytes:data,references:refs})
 };
+public let fragment:Function(Code,Map,Int,Int,Span):Result<Fragment,Diagnostic>=function(code:Code,labels:Map,start:Int,end:Int,span:Span):Result<Fragment,Diagnostic>{
+ let lo:Int=(try get(labels,start))+1;let hi:Int=try get(labels,end);try require(lo>0&&hi>lo,span,"machine source region");fragmentRange(code,lo,hi,span)
+};
 // Cache each constant region for the later general operation proof, retaining
 // the original pool-before-helper diagnostic order without a second scan.
-public let indexed:Function(Native,Code,Map):Result<Fragments,Diagnostic>=function(plan:Native,code:Code,labels:Map):Result<Fragments,Diagnostic>{
+public let indexedMode:Function(Native,Code,Map,Mode):Result<Fragments,Diagnostic>=function(plan:Native,code:Code,labels:Map,mode:Mode):Result<Fragments,Diagnostic>{
  let span:Span=Span{start:0,end:0,line:1,column:1};var sites:Map=create();var parts:Paged<Fragment>=empty<Fragment>();
  loop over(plan->integers->pages->append(plan->integers->tail) as page:List<Constant>){loop over(page as entry:Constant){
   let position:Int=try get(labels,entry->label);try require(position>=0,span,"unlinked integer pool data");let record:Record=try lookup<Record>(code->records,position+1);var expected:List<Int>=List<Int>[];
@@ -42,7 +47,7 @@ public let indexed:Function(Native,Code,Map):Result<Fragments,Diagnostic>=functi
  var owner:Int=0;loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);owner=owner+1;var blockId:Int=0;
   loop over(instance->body->blocks->pages->append(instance->body->blocks->tail) as blocks:List<Block>){loop over(blocks as block:Block){let markers:List<Int>=try lookup<List<Int>>(procedure->operationLabels,blockId);let terminal:Int=try lookup<Int>(procedure->terminatorLabels,blockId);blockId=blockId+1;var operationId:Int=0;
    loop over(block->operations as op:Operation){branch when{op->code=="integer"||op->code=="value-parameter"=>{
-    let end:Int=branch when{operationId+1<markers->length()=>try atList<Int>(markers,operationId+1),else=>terminal};let marker:Int=try atList<Int>(markers,operationId);let part:Fragment=try fragment(code,labels,marker,end,span);sites=try put(sites,marker,parts->count);parts=push<Fragment>(parts,part);let data:List<Int>=part->bytes;let refs:List<Reference>=part->references;
+    let end:Int=branch when{operationId+1<markers->length()=>try atList<Int>(markers,operationId+1),else=>terminal};let marker:Int=try atList<Int>(markers,operationId);let region:Bounds=try bounds(plan,code,labels,mode,marker,end,span);let part:Fragment=try fragmentRange(code,region->lo,region->hi,span);sites=try put(sites,marker,parts->count);parts=push<Fragment>(parts,part);let data:List<Int>=part->bytes;let refs:List<Reference>=part->references;
     branch when{op->unavailable->length()>0=>{
      try require(same(data,List<Int>[233,0,0,0,0])&&refs->length()==1,span,"unavailable integer failure encoding");let failure:Reference=try atList<Reference>(refs,0);try require(failure->kind==2&&failure->offset==1&&failure->target==2,span,"unavailable integer failure target");
     },else=>{
@@ -64,4 +69,6 @@ public let indexed:Function(Native,Code,Map):Result<Fragments,Diagnostic>=functi
   };};
  };};Result<Fragments,Diagnostic>::Ok(Fragments{sites:sites,parts:parts})
 };
-public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,initial:Code):Result<Unit,Diagnostic>{let code:Code=flush(initial);let labels:LabelIndex=try indexLabels(code);discard try indexed(plan,code,labels->labels);Result<Unit,Diagnostic>::Ok(unit)};
+public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,initial:Code):Result<Unit,Diagnostic>{let code:Code=flush(initial);let labels:LabelIndex=try indexLabels(code);discard try indexedMode(plan,code,labels->labels,Mode::Ordinary);Result<Unit,Diagnostic>::Ok(unit)};
+
+public let indexed:Function(Native,Code,Map):Result<Fragments,Diagnostic>=function(plan:Native,code:Code,labels:Map):Result<Fragments,Diagnostic>{indexedMode(plan,code,labels,Mode::Ordinary)};

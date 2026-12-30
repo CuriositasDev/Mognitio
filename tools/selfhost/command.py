@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import errno
 import os
 import signal
+import stat
 import resource
 import sys
 from pathlib import Path
@@ -129,7 +130,21 @@ def prepare_and_run(compiler, build, argv):
 
     from .publication import Artifact
     with Artifact(output, on_cleanup_error=cleanup_diagnostic if command == b"test" else None) as artifact:
+        suite_inputs = []
+        suite_texts = {}
+
         def ready(inputs):
+            suite_inputs[:] = inputs
+            if command == b"test":
+                project_root = os.path.dirname(inputs[0])
+                for source in inputs[1:]:
+                    # Validate spans against this capture. The worker rechecks
+                    # membership, identity and contents before publication.
+                    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+                    with os.fdopen(os.open(source, flags), "rb") as handle:
+                        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                            raise OSError(errno.EINVAL, "Expected regular input", source)
+                        suite_texts[os.path.relpath(source, project_root)] = handle.read()
             # Linux argv bytes belong to the generated program. Decode solely
             # for validation after the complete project passed static checking.
             for arg in arguments:
@@ -147,7 +162,7 @@ def prepare_and_run(compiler, build, argv):
         if result.status == "publication":
             return report(2, result.fields[1].rstrip("\n"))
         if command == b"test":
-            cases = cases_from(result.fields)
+            cases = cases_from(result.fields, suite_inputs, suite_texts)
             if cases:
                 artifact.verify_image()
             return run_suite(artifact.leaf, cases, cleanup=artifact.cleanup)

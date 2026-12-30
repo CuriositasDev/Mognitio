@@ -1,5 +1,5 @@
 namespace Mgnc\SuiteMachine;
-use Mgnc\Machine\{Code,label,jump,fresh,raw};
+use Mgnc\Machine\{Code,label,jump,fresh,raw,flush};
 use Mgnc\WholeX64\{immediate,store,load,mov,constant,alu,byteLoad,multiply};
 use Mgnc\WholeNativeData\{Native};
 use Mgnc\WholeABI\{contextSize};
@@ -13,7 +13,7 @@ public let stop:Function(Code,Int):Code=function(initial:Code,status:Int):Code{
 // write fits in PIPE_BUF and a short write is a broken private transport.
 public let event:Function(Code,Int,Int,Int):Code=function(initial:Code,base:Int,tag:Int,kind:Int):Code{
  var code:Code=constant(initial,5,4,40);let retry:Int=code->nextLabel;let ok:Int=retry+1;let check:Int=retry+2;code=fresh(code,3);
- code=immediate(code,0,1414416205+4*4294967296+tag*281474976710656);code=store(code,4,0,0);
+ code=immediate(code,0,1414416205+5*4294967296+tag*281474976710656);code=store(code,4,0,0);
  code=load(code,0,15,base);code=store(code,4,8,0);code=load(code,0,15,base+8);code=store(code,4,16,0);
  code=constant(code,0,0,1);code=store(code,15,base+8,0);
  code=load(code,0,15,base+16);code=store(code,4,24,0);code=immediate(code,0,kind);code=store(code,4,28,0);
@@ -23,8 +23,13 @@ public let event:Function(Code,Int,Int,Int):Code=function(initial:Code,base:Int,
  code=label(code,check);code=constant(code,7,0,40);code=jump(code,List<Int>[15,132],ok);
  code=stop(code,124);code=label(code,ok);constant(code,0,4,40)
 };
+
+public let position:Function(Code,Int,Int):Code=function(initial:Code,base:Int,value:Int):Code{
+ var code:Code=flush(initial);code=immediate(code,0,value);code=store(code,15,base+24,0);flush(code)
+};
+
 public let stage:Function(Code,Int,Int):Code=function(initial:Code,base:Int,value:Int):Code{
- var code:Code=immediate(initial,0,value);code=store(code,15,base+16,0);event(code,base,2,0)
+ var code:Code=position(initial,base,-1);code=immediate(code,0,value);code=store(code,15,base+16,0);event(code,base,2,0)
 };
 // R12 points to the original Linux process stack. Accept one decimal ordinal.
 public let selectCase:Function(Code,Int,Int):Code=function(initial:Code,base:Int,count:Int):Code{

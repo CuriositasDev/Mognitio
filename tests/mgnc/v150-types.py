@@ -34,6 +34,7 @@ cases=[
 ]
 driver=r'''namespace Mgnc;
 use Mgnc\Data\{Diagnostic,describe,number,lookup};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\SemanticData\{Headers};
 use Mgnc\Headers\{collect};
@@ -48,8 +49,8 @@ use Mgnc\Data\{Span};
 use Std\Io\{writeStderr,writeStdout};
 type Case=product{text:String;success:Bool;};
 let analyze:Function(String):Result<Store,Diagnostic>=function(text:String):Result<Store,Diagnostic>{
- let source:SourceUnit=SourceUnit{path:"case.mgn",displayPath:"case.mgn",relativePath:"case.mgn",expectedNamespace:"",text:"namespace App;"+text};
- let input:ProjectInput=ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]};
+ let source:SourceUnit=SourceUnit{owner:"",path:"case.mgn",displayPath:"case.mgn",relativePath:"case.mgn",expectedNamespace:"",text:"namespace App;"+text};
+ let input:ProjectInput=ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]};
  let headers:Headers=branch on collect(input){Result<Headers,InputError>::Ok(value:Headers)=>value,Result<Headers,InputError>::Err(error:InputError)=>{return Result<Store,Diagnostic>::Err(error->diagnostic);}};
  let catalog:Headers=try attach(headers);
  let resolved:Headers=branch on resolve(catalog){Result<Headers,InputError>::Ok(value:Headers)=>value,Result<Headers,InputError>::Err(error:InputError)=>{return Result<Store,Diagnostic>::Err(error->diagnostic);}};

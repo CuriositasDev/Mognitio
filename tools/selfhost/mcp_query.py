@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from tools.lsp.snapshot import PROJECT_BYTES, SOURCE_BYTES, SOURCE_COUNT, position_steps
-from tools.selfhost.analysis import project
+from tools.selfhost.analysis import project, file_table, file_reference, source_offsets
 from tools.selfhost.client import WorkerError, WorkerLimit, decimal, request
 
 MANIFEST = "mognitio.toml"
@@ -19,10 +19,11 @@ READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
 class ToolError(Exception):
-    def __init__(self, code, message=""):
+    def __init__(self, code, message="", target=""):
         super().__init__(message or code)
         self.code = code
         self.message = message or code
+        self.target = target
 
 
 def stamp(info):
@@ -42,7 +43,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
     end = time.monotonic() + 5
     if deadline is not None:
         end = min(end, deadline)
-    files, stamps, directories, seen = {}, {}, {}, set()
+    files, stamps, directories, seen = {}, {}, {}, {}
     entries = total = 0
 
     def check_limit(condition=False):
@@ -53,6 +54,8 @@ def capture(root_fd, build, *, previous=None, deadline=None):
         if condition:
             raise ToolError("snapshot_changed")
 
+    active_path = MANIFEST
+
     def inspect(parent, name, *, inode=None, known=False):
         try:
             info = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -62,13 +65,17 @@ def capture(root_fd, build, *, previous=None, deadline=None):
         changed(inode is not None and info.st_ino != inode)
         return info
 
-    def directory_entries(fd):
+    def directory_entries(fd, path):
         # Record names and directory entry identities before any child stat.
         result = {}
         with os.scandir(fd) as children:
             for child in children:
                 check_limit(len(result) >= 65536)
-                child.name.encode("utf-8", "strict")
+                try:
+                    child.name.encode("utf-8", "strict")
+                except UnicodeError as error:
+                    changed(previous is not None)
+                    raise ToolError("project_invalid", "An entry name is not strict UTF-8", path) from error
                 changed(child.name in result)
                 result[child.name] = child.inode()
         return result
@@ -101,9 +108,11 @@ def capture(root_fd, build, *, previous=None, deadline=None):
         if previous is not None:
             changed(previous.stamps.get(path) != stamp(info))
         identity = info.st_dev, info.st_ino
-        if not stat.S_ISREG(info.st_mode) or identity in seen:
-            raise ToolError("project_invalid")
-        seen.add(identity)
+        if not stat.S_ISREG(info.st_mode):
+            raise ToolError("project_invalid", "Expected a regular input file", path)
+        if identity in seen:
+            raise ToolError("project_invalid", "Duplicate physical input also used by " + seen[identity], path)
+        seen[identity] = path
         check_limit(info.st_size > SOURCE_BYTES)
         if path != MANIFEST:
             total += info.st_size
@@ -122,20 +131,21 @@ def capture(root_fd, build, *, previous=None, deadline=None):
             raise
         finally:
             if check and stamp(os.fstat(fd)) != stamp(before):
-                changed(directory_entries(fd) != names)
+                changed(directory_entries(fd, "src") != names)
 
     def inventory(parent, leaf, path, before, depth):
-        nonlocal entries
+        nonlocal entries, active_path
+        active_path = path
         check_limit(depth > 64)
         identity = before.st_dev, before.st_ino
         if previous is not None and path in previous.directories:
             changed(previous.directories[path] != identity)
         if not stat.S_ISDIR(before.st_mode):
             changed(previous is not None)
-            raise ToolError("project_invalid")
+            raise ToolError("project_invalid", "Expected a source directory", path)
         directories[path] = identity
         with opened(parent, leaf, before) as fd:
-            names = directory_entries(fd)
+            names = directory_entries(fd, path)
             entries += len(names)
             check_limit(entries > 65536)
             selected = {}
@@ -143,6 +153,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                 for name, inode in names.items():
                     check_limit()
                     current = path + "/" + name
+                    active_path = current
                     info = inspect(fd, name, inode=inode)
                     if previous is not None and not stat.S_ISREG(info.st_mode) and current in previous.stamps:
                         raise ToolError("snapshot_changed")
@@ -152,13 +163,15 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                     elif not stat.S_ISREG(info.st_mode):
                         # A successful earlier inventory could not contain a link or special file.
                         changed(previous is not None)
-                        raise ToolError("project_invalid")
+                        raise ToolError("project_invalid", "Links and special entries are not allowed", current)
                     elif name.endswith(".mgn"):
                         record(current, info)
                         selected[name] = info, None
             return names, selected
 
     def read(parent, leaf, path, before, directory=None):
+        nonlocal active_path
+        active_path = path
         check_limit()
         with opened(parent, leaf, before) as fd:
             if directory is None:
@@ -173,8 +186,10 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                     read(fd, name, path + "/" + name, info, children)
 
     try:
+        active_path = MANIFEST
         manifest = inspect(root_fd, MANIFEST, known=previous is not None)
         record(MANIFEST, manifest)
+        active_path = "src"
         source = inspect(root_fd, "src", known=previous is not None)
         tree = inventory(root_fd, "src", "src", source, 0)
         if previous is not None:
@@ -183,9 +198,9 @@ def capture(root_fd, build, *, previous=None, deadline=None):
         read(root_fd, "src", "src", source, tree)
     except UnicodeError as error:
         changed(previous is not None)
-        raise ToolError("project_invalid") from error
+        raise ToolError("project_invalid", "The captured input cannot be read as a regular UTF-8 project", active_path) from error
     except OSError as error:
-        raise ToolError("project_invalid") from error
+        raise ToolError("project_invalid", "The captured input cannot be read as a regular UTF-8 project", active_path) from error
     digest = hashlib.sha256()
     for part in (build.encode(), files[MANIFEST]):
         digest.update(len(part).to_bytes(8, "big"))
@@ -242,7 +257,7 @@ def locations(files, ranges):
 
 def diagnostics(reply, names, files):
     result = {"diagnostics": [], "complete": True, "tokens": {path: [] for path in files}}
-    project(reply, names, files, result)
+    project(reply, names, files, result, profile="diagnostics")
     rows = sorted(result["diagnostics"], key=lambda d: (
         d["path"], -1 if d["start"] is None else d["start"], d["end"], d["phase"], d["message"]))
     if not rows and not result["complete"]:
@@ -265,23 +280,35 @@ def diagnostics(reply, names, files):
 
 
 def semantic_records(fields, files):
-    widths = {"S": 7, "R": 6, "V": 5, "K": 4, "X": 4, "P": 3}
-    i = 1
+    if len(fields) < 4 or fields[0] != "checked" or fields[1] != "P":
+        raise WorkerError("Missing native project index identity")
+    table, i = file_table(fields, 4, files.keys() - {MANIFEST})
+    widths = {"S": 7, "R": 6, "V": 5, "K": 4, "X": 4}
+    records, declarations, references = [], set(), []
     while i < len(fields):
         tag = fields[i]
         width = widths.get(tag)
         if width is None or i + width > len(fields):
             raise WorkerError("Invalid native index record")
-        if tag != "P":
-            path, first, last, *values = fields[i + 1:i + width]
-            if path == MANIFEST or path not in files:
-                raise WorkerError("Foreign index path")
-            data = files[path]
-            start, end = decimal(first, len(data)), decimal(last, len(data))
-            if start > end or any(p < len(data) and data[p] & 0xc0 == 0x80 for p in (start, end)):
-                raise WorkerError("Invalid index span")
-            yield tag, (path, start, end), values
+        number, first, last, *values = fields[i+1:i+width]
+        path = file_reference(table, number)
+        start, end = source_offsets(files, path, first, last)
+        if tag in ("S", "R", "K") and start == end:
+            raise WorkerError("Empty native index span")
+        if tag == "S":
+            if not values[0] or not values[1]:
+                raise WorkerError("Invalid native declaration")
+            declarations.add((path, start))
+        elif tag == "R":
+            target = file_reference(table, values[0])
+            offset, _ = source_offsets(files, target, values[1], values[1])
+            values = [target, str(offset)]
+            references.append((target, offset))
+        records.append((tag, (path, start, end), values))
         i += width
+    if any(target not in declarations for target in references):
+        raise WorkerError("Native reference has no declaration in this generation")
+    return records
 
 
 def describe(records, path, point):
@@ -353,7 +380,7 @@ def symbols(records, files, name, args, point):
 def analyze(compiler, build, name, args, snapshot, *, deadline):
     files = snapshot.files
     point = None
-    profile = {"diagnostic.list": "analysis", "project.inspect": "inspect"}.get(name, "index")
+    profile = {"diagnostic.list": "diagnostics", "project.inspect": "inspect"}.get(name, "index")
     with tempfile.TemporaryDirectory(prefix="mgn-query-") as directory:
         root = Path(directory)
         (root / "src").mkdir()
@@ -374,8 +401,15 @@ def analyze(compiler, build, name, args, snapshot, *, deadline):
             if reply.status == "diagnostic":
                 if reply.fields[0] == "3":
                     raise ToolError("analysis_failed")
-                if operation == "inspect" or reply.fields[0] == "2" or reply.fields[1] == MANIFEST:
-                    raise ToolError("project_invalid")
+                target = names.get(reply.fields[1], reply.fields[1])
+                if target != MANIFEST and not (target.startswith("src/") and all(
+                        part not in ("", ".", "..") for part in target.split("/"))):
+                    raise WorkerError("Invalid rejected-input target")
+                reason = reply.fields[3].replace(str(root) + "/", "")
+                # Only compiler reasons and project-relative targets cross the supervisor.
+                if "\x00" in reason or len(reason.encode("utf-8")) > 8192 or str(root) in reason:
+                    raise WorkerError("Invalid rejected-input reason")
+                raise ToolError("project_invalid", reason, target)
             if operation == "inspect":
                 if reply.status != "analysis" or reply.fields[0] != "checked":
                     raise ToolError("analysis_incomplete")
@@ -394,6 +428,8 @@ def analyze(compiler, build, name, args, snapshot, *, deadline):
             point = byte_position(files[args["path"]], args["position"])
         reply = compile_snapshot(profile)
     fields = reply.fields
+    if "snapshot" in args and args["snapshot"] != snapshot.digest:
+        raise ToolError("snapshot_changed")
     if name == "diagnostic.list":
         return diagnostics(reply, names, files)
     if reply.status != "analysis" or fields[0] != "checked":

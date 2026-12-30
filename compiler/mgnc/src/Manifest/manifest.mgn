@@ -1,57 +1,73 @@
 namespace Mgnc\Manifest;
-use Mgnc\Data\{Diagnostic,Span,problem};
-use Mgnc\TextUtil\{at,code,letter,digit,position,projectName,nameSpace};
+use Mgnc\Data\{Diagnostic,Span,Related,Paged,empty,push,lookup,problem};
+use Mgnc\Tables\{replaceItem};
+use Mgnc\IntMap\{Map,create,get,put};
+use Mgnc\Width\{scalarWidth};
+use Mgnc\TextUtil\{at,code,letter,digit,position,projectName,nameSpace,identifier,keyword,ends,starts,cut};
 use Mgnc\WholeUnicode\{fromCodePoint};
-public type Manifest=product{name:String;root:String;nameSpan:Span;};
+public type FilePin=product{path:String;digest:String;keySpan:Span;valueSpan:Span;};
+public type Dependency=product{id:String;root:String;version:String;files:List<FilePin>;filesSpan:Span;idSpan:Span;rootSpan:Span;versionSpan:Span;};
+public type Manifest=product{name:String;root:String;nameSpan:Span;rootSpan:Span;dependencies:List<Dependency>;dependenciesSpan:Span;};
+type Source=product{chars:Paged<String>;spans:Paged<Span>;};
 type TextRead=product{value:String;next:Int;};
-type KeyRead=product{parts:List<String>;next:Int;};
-let bad:Function(List<String>,Int):Diagnostic=function(chars:List<String>,index:Int):Diagnostic{problem("manifest",position(chars,index),"invalid project manifest")};
-let space:Function(List<String>,Int):Int=function(chars:List<String>,start:Int):Int{
- var atIndex:Int=start;loop while(at(chars,atIndex)==" "||at(chars,atIndex)=="\t"){atIndex=atIndex+1;};atIndex
+type KeyRead=product{parts:List<String>;starts:List<Int>;ends:List<Int>;next:Int;};
+let character:Function(Source,Int):String=function(source:Source,index:Int):String{
+ branch when{index<0||index>=source->chars->count=>"",else=>branch on lookup<String>(source->chars,index){Result<String,Diagnostic>::Ok(c:String)=>c,Result<String,Diagnostic>::Err(error:Diagnostic)=>panic{"invalid manifest source index"}}}
 };
-let newline:Function(List<String>,Int):Result<Int,Diagnostic>=function(chars:List<String>,start:Int):Result<Int,Diagnostic>{
- var index:Int=start;branch when{at(chars,index)=="\r"=>{index=index+1;},else=>unit};
- branch when{at(chars,index)!="\n"=>{return Result<Int,Diagnostic>::Err(bad(chars,index));},else=>unit};
+let site:Function(Source,Int):Result<Span,Diagnostic>=function(buffer:Source,index:Int):Result<Span,Diagnostic>{
+ let checked:Int=branch when{index<0=>0,index>buffer->chars->count=>buffer->chars->count,else=>index};
+ lookup<Span>(buffer->spans,checked)
+};
+let bad:Function(Source,Int):Diagnostic=function(buffer:Source,index:Int):Diagnostic{
+ let span:Span=branch on site(buffer,index){Result<Span,Diagnostic>::Ok(value:Span)=>value,Result<Span,Diagnostic>::Err(error:Diagnostic)=>panic{"invalid manifest position index"}};
+ problem("manifest",span,"invalid project manifest")
+};
+let space:Function(Source,Int):Int=function(chars:Source,start:Int):Int{
+ var atIndex:Int=start;loop while(character(chars,atIndex)==" "||character(chars,atIndex)=="\t"){atIndex=atIndex+1;};atIndex
+};
+let newline:Function(Source,Int):Result<Int,Diagnostic>=function(chars:Source,start:Int):Result<Int,Diagnostic>{
+ var index:Int=start;branch when{character(chars,index)=="\r"=>{index=index+1;},else=>unit};
+ branch when{character(chars,index)!="\n"=>{return Result<Int,Diagnostic>::Err(bad(chars,index));},else=>unit};
  Result<Int,Diagnostic>::Ok(index+1)
 };
-let comment:Function(List<String>,Int):Result<Int,Diagnostic>=function(chars:List<String>,start:Int):Result<Int,Diagnostic>{
+let comment:Function(Source,Int):Result<Int,Diagnostic>=function(chars:Source,start:Int):Result<Int,Diagnostic>{
  var index:Int=start;
- branch when{at(chars,index)=="#"=>{loop while(index<chars->length()&&at(chars,index)!="\n"&&at(chars,index)!="\r"){
-  let n:Int=code(at(chars,index));branch when{((n>=0&&n<32)||n==127)&&n!=9=>{return Result<Int,Diagnostic>::Err(bad(chars,index));},else=>unit};index=index+1;
+ branch when{character(chars,index)=="#"=>{loop while(index<chars->chars->count&&character(chars,index)!="\n"&&character(chars,index)!="\r"){
+  let n:Int=code(character(chars,index));branch when{((n>=0&&n<32)||n==127)&&n!=9=>{return Result<Int,Diagnostic>::Err(bad(chars,index));},else=>unit};index=index+1;
  };},else=>unit};Result<Int,Diagnostic>::Ok(index)
 };
-let lines:Function(List<String>,Int):Result<Int,Diagnostic>=function(chars:List<String>,start:Int):Result<Int,Diagnostic>{
+let lines:Function(Source,Int):Result<Int,Diagnostic>=function(chars:Source,start:Int):Result<Int,Diagnostic>{
  var index:Int=start;loop while(true){index=try comment(chars,space(chars,index));
-  branch when{at(chars,index)=="\r"||at(chars,index)=="\n"=>{index=try newline(chars,index);},else=>{break;}};};
+  branch when{character(chars,index)=="\r"||character(chars,index)=="\n"=>{index=try newline(chars,index);},else=>{break;}};};
  Result<Int,Diagnostic>::Ok(index)
 };
 let hex:Function(String):Int=function(c:String):Int{let n:Int=code(c);branch when{n>=48&&n<=57=>n-48,n>=65&&n<=70=>n-55,n>=97&&n<=102=>n-87,else=> -1}};
-let quoted:Function(List<String>,Int,Bool):Result<TextRead,Diagnostic>=function(chars:List<String>,start:Int,key:Bool):Result<TextRead,Diagnostic>{
- let quote:String=at(chars,start);branch when{quote!="\""&&quote!="'"=>{return Result<TextRead,Diagnostic>::Err(bad(chars,start));},else=>unit};
+let quoted:Function(Source,Int,Bool):Result<TextRead,Diagnostic>=function(chars:Source,start:Int,key:Bool):Result<TextRead,Diagnostic>{
+ let quote:String=character(chars,start);branch when{quote!="\""&&quote!="'"=>{return Result<TextRead,Diagnostic>::Err(bad(chars,start));},else=>unit};
  var index:Int=start+1;var multi:Bool=false;var fragments:List<String>=List<String>[];
- branch when{!key&&at(chars,index)==quote&&at(chars,index+1)==quote=>{multi=true;index=index+2;
-  branch when{at(chars,index)=="\r"||at(chars,index)=="\n"=>{index=try newline(chars,index);},else=>unit};
+ branch when{!key&&character(chars,index)==quote&&character(chars,index+1)==quote=>{multi=true;index=index+2;
+  branch when{character(chars,index)=="\r"||character(chars,index)=="\n"=>{index=try newline(chars,index);},else=>unit};
  },else=>unit};
- loop while(index<chars->length()){
-  let c:String=at(chars,index);index=index+1;
+ loop while(index<chars->chars->count){
+  let c:String=character(chars,index);index=index+1;
   branch when{c==quote=>{
    branch when{!multi=>{return Result<TextRead,Diagnostic>::Ok(TextRead{value:fragments->join(""),next:index});},else=>unit};
-   var count:Int=1;loop while(at(chars,index)==quote){count=count+1;index=index+1;};
+   var count:Int=1;loop while(character(chars,index)==quote){count=count+1;index=index+1;};
    branch when{count>5=>{return Result<TextRead,Diagnostic>::Err(bad(chars,index));},else=>unit};
    var emit:Int=branch when{count>=3=>count-3,else=>count};loop while(emit>0){fragments=fragments->append(quote);emit=emit-1;};
    branch when{count>=3=>{return Result<TextRead,Diagnostic>::Ok(TextRead{value:fragments->join(""),next:index});},else=>unit};
   },c=="\\"&&quote=="\""=>{
-   let escape:String=at(chars,index);
+   let escape:String=character(chars,index);
    branch when{multi&&(escape==" "||escape=="\t"||escape=="\r"||escape=="\n")=>{
     index=try newline(chars,space(chars,index));
-    loop while(true){index=space(chars,index);branch when{at(chars,index)=="\r"||at(chars,index)=="\n"=>{index=try newline(chars,index);},else=>{break;}};};
+    loop while(true){index=space(chars,index);branch when{character(chars,index)=="\r"||character(chars,index)=="\n"=>{index=try newline(chars,index);},else=>{break;}};};
    },else=>{
     index=index+1;
     branch when{escape=="u"||escape=="U"=>{
      let startEscape:Int=index-2;
      let count:Int=branch when{escape=="u"=>4,else=>8};var value:Int=0;var part:Int=0;
      loop while(part<count){
-      let d:Int=hex(at(chars,index));
+      let d:Int=hex(character(chars,index));
       branch when{d<0=>{return Result<TextRead,Diagnostic>::Err(bad(chars,startEscape));},else=>unit};
       value=value*16+d;index=index+1;part=part+1;
      };
@@ -74,59 +90,213 @@ let quoted:Function(List<String>,Int,Bool):Result<TextRead,Diagnostic>=function(
  };
  Result<TextRead,Diagnostic>::Err(bad(chars,index))
 };
-let keyPath:Function(List<String>,Int):Result<KeyRead,Diagnostic>=function(chars:List<String>,start:Int):Result<KeyRead,Diagnostic>{
- var index:Int=space(chars,start);var parts:List<String>=List<String>[];
+let keyPath:Function(Source,Int):Result<KeyRead,Diagnostic>=function(chars:Source,start:Int):Result<KeyRead,Diagnostic>{
+ var index:Int=space(chars,start);var parts:List<String>=List<String>[];var keyStarts:List<Int>=List<Int>[];var keyEnds:List<Int>=List<Int>[];
  loop while(true){
-  var word:String="";
-  branch when{at(chars,index)=="\""||at(chars,index)=="'"=>{let read:TextRead=try quoted(chars,index,true);word=read->value;index=read->next;},
-  else=>{loop while(letter(at(chars,index))||digit(at(chars,index))||at(chars,index)=="-"){word=word+at(chars,index);index=index+1;};
+  let begin:Int=index;var word:String="";
+  branch when{character(chars,index)=="\""||character(chars,index)=="'"=>{let read:TextRead=try quoted(chars,index,true);word=read->value;index=read->next;},
+  else=>{loop while(letter(character(chars,index))||digit(character(chars,index))||character(chars,index)=="-"){word=word+character(chars,index);index=index+1;};
    branch when{word==""=>{return Result<KeyRead,Diagnostic>::Err(bad(chars,index));},else=>unit};}};
-  parts=parts->append(word);index=space(chars,index);
-  branch when{at(chars,index)!="."=>{break;},else=>{index=space(chars,index+1);}};
+  parts=parts->append(word);keyStarts=keyStarts->append(begin);keyEnds=keyEnds->append(index);index=space(chars,index);
+  branch when{character(chars,index)!="."=>{break;},else=>{index=space(chars,index+1);}};
  };
- Result<KeyRead,Diagnostic>::Ok(KeyRead{parts:parts,next:index})
+ Result<KeyRead,Diagnostic>::Ok(KeyRead{parts:parts,starts:keyStarts,ends:keyEnds,next:index})
+};
+// Nodes retain definition history independently of their decoded schema meaning.
+// kind: implicit parent, explicit header, dotted parent, inline table, string leaf.
+type Node=product{parent:Int;name:String;kind:Int;sealed:Bool;keySpan:Span;tableSpan:Span;valueSpan:Span;value:String;children:Paged<Int>;next:Int;};
+type Tree=product{nodes:Paged<Node>;slots:Map;};
+type Defined=product{tree:Tree;id:Int;};
+type ValueRead=product{tree:Tree;next:Int;};
+// A plain ASCII run immediately following a quote can only be string
+// content, comment text or an unexpected token. Never fold a delimiter,
+// escape, space or control. Escape digits always remain separate scalars.
+let source:Function(String):Source=function(text:String):Source{
+ var chars:Paged<String>=empty<String>();var spans:Paged<Span>=empty<Span>();
+ var offset:Int=0;var line:Int=1;var column:Int=1;var previous:String="";
+ var quotedRun:Bool=false;var run:List<String>=List<String>[];
+ loop over(text->scalars() as c:String){
+  branch when{quotedRun=>{
+   let n:Int=branch when{run->length()>0&&previous==c=>65,else=>code(c)};
+   branch when{(n>=65&&n<=90)||(n>=97&&n<=122)||(n>=45&&n<=57)||n==95=>{
+    run=run->append(c);previous=c;continue;
+   },else=>unit};
+   branch when{run->length()>0=>{
+    chars=push<String>(chars,run->join(""));spans=push<Span>(spans,Span{start:offset,end:offset+1,line:line,column:column});
+    offset=offset+run->length();column=column+run->length();run=List<String>[];
+   },else=>unit};
+  },else=>unit};
+  let width:Int=scalarWidth(c);
+  spans=push<Span>(spans,Span{start:offset,end:offset+width,line:line,column:column});
+  chars=push<String>(chars,c);offset=offset+width;
+  branch when{c=="\r"=>{line=line+1;column=1;},c=="\n"=>{branch when{previous!="\r"=>{line=line+1;},else=>unit};column=1;},else=>{column=column+1;}};
+  previous=c;quotedRun=c=="\""||c=="'";
+ };
+ branch when{run->length()>0=>{
+  chars=push<String>(chars,run->join(""));spans=push<Span>(spans,Span{start:offset,end:offset+1,line:line,column:column});
+  offset=offset+run->length();column=column+run->length();
+ },else=>unit};
+ Source{chars:chars,spans:push<Span>(spans,Span{start:offset,end:offset,line:line,column:column})}
+};
+let range:Function(Source,Int,Int):Result<Span,Diagnostic>=function(spans:Source,first:Int,last:Int):Result<Span,Diagnostic>{
+ let a:Span=try site(spans,first);let b:Span=try site(spans,last);Result<Span,Diagnostic>::Ok(Span{start:a->start,end:b->start,line:a->line,column:a->column})
+};
+let conflict:Function(Span,Span):Diagnostic=function(current:Span,previous:Span):Diagnostic{
+ Diagnostic{phase:"manifest",span:current,message:"duplicate or incompatible table definition",related:List<Related>[Related{path:"mognitio.toml",span:previous,message:"previous definition"}]}
+};
+let bucket:Function(Int,String):Int=function(parent:Int,name:String):Int{
+ let tail:String=branch when{name->length()>32=>cut(name,name->length()-32,name->length()),else=>name};
+ var hash:Int=(parent+name->length()+1)%16777213;loop over(tail->scalars() as c:String){hash=(hash*131+code(c)+2)%16777213;};hash
+};
+let child:Function(Tree,Int,String):Result<Int,Diagnostic>=function(tree:Tree,parent:Int,name:String):Result<Int,Diagnostic>{
+ var id:Int=try get(tree->slots,bucket(parent,name));loop while(id>=0){let node:Node=try lookup<Node>(tree->nodes,id);
+  branch when{node->parent==parent&&node->name==name=>{return Result<Int,Diagnostic>::Ok(id);},else=>unit};id=node->next;
+ };Result<Int,Diagnostic>::Ok(-1)
+};
+let alter:Function(Tree,Int,Int,Bool,Span,Span,String):Result<Tree,Diagnostic>=function(tree:Tree,id:Int,kind:Int,sealed:Bool,tableSpan:Span,valueSpan:Span,value:String):Result<Tree,Diagnostic>{
+ let old:Node=try lookup<Node>(tree->nodes,id);
+ Result<Tree,Diagnostic>::Ok(Tree{slots:tree->slots,nodes:try replaceItem<Node>(tree->nodes,id,Node{parent:old->parent,name:old->name,kind:kind,sealed:sealed,keySpan:old->keySpan,tableSpan:tableSpan,valueSpan:valueSpan,value:value,children:old->children,next:old->next})})
+};
+let introduce:Function(Tree,Int,String,Int,Span):Result<Defined,Diagnostic>=function(tree:Tree,parent:Int,name:String,kind:Int,span:Span):Result<Defined,Diagnostic>{
+ let id:Int=tree->nodes->count;let key:Int=bucket(parent,name);let head:Int=try get(tree->slots,key);let owner:Node=try lookup<Node>(tree->nodes,parent);
+ var nodes:Paged<Node>=try replaceItem<Node>(tree->nodes,parent,Node{parent:owner->parent,name:owner->name,kind:owner->kind,sealed:owner->sealed,keySpan:owner->keySpan,tableSpan:owner->tableSpan,valueSpan:owner->valueSpan,value:owner->value,children:push<Int>(owner->children,id),next:owner->next});
+ nodes=push<Node>(nodes,Node{parent:parent,name:name,kind:kind,sealed:false,keySpan:span,tableSpan:span,valueSpan:span,value:"",children:empty<Int>(),next:head});
+ Result<Defined,Diagnostic>::Ok(Defined{tree:Tree{nodes:nodes,slots:try put(tree->slots,key,id)},id:id})
+};
+// Headers may promote implicit parents. Dotted assignment may promote them too,
+// but cannot traverse a table already defined by an explicit header.
+let define:Function(Tree,Int,KeyRead,Source,Int):Result<Defined,Diagnostic>=function(input:Tree,base:Int,key:KeyRead,spans:Source,mode:Int):Result<Defined,Diagnostic>{
+ var tree:Tree=input;var parent:Int=base;var part:Int=0;
+ loop over(key->parts as name:String){
+  let first:Int=branch on key->starts->at(part){Result<Int,IndexError>::Ok(v:Int)=>v,Result<Int,IndexError>::Err(e:IndexError)=>0};
+  let last:Int=branch on key->ends->at(part){Result<Int,IndexError>::Ok(v:Int)=>v,Result<Int,IndexError>::Err(e:IndexError)=>first};
+  let span:Span=try range(spans,first,last);let final:Bool=part+1==key->parts->length();let owner:Node=try lookup<Node>(tree->nodes,parent);
+  branch when{owner->sealed||owner->kind==4=>{return Result<Defined,Diagnostic>::Err(conflict(span,owner->tableSpan));},else=>unit};
+  var id:Int=try child(tree,parent,name);
+  branch when{id<0=>{let added:Defined=try introduce(tree,parent,name,branch when{final=>mode,mode==1=>0,else=>2},span);tree=added->tree;id=added->id;},else=>{
+   let old:Node=try lookup<Node>(tree->nodes,id);
+   branch when{final=>{
+    branch when{mode==1&&old->kind==0=>{tree=try alter(tree,id,1,false,span,old->valueSpan,old->value);},else=>{return Result<Defined,Diagnostic>::Err(conflict(span,old->tableSpan));}};
+   },else=>{
+    branch when{old->sealed||old->kind==4||(mode!=1&&old->kind==1)=>{return Result<Defined,Diagnostic>::Err(conflict(span,old->tableSpan));},else=>unit};
+    branch when{mode!=1&&old->kind==0=>{tree=try alter(tree,id,2,false,old->tableSpan,old->valueSpan,old->value);},else=>unit};
+   }};
+  }};parent=id;part=part+1;
+ };Result<Defined,Diagnostic>::Ok(Defined{tree:tree,id:parent})
+};
+type InlineFrame=product{id:Int;start:Int;};
+let readValue:Function(Source,Source,Int,Tree,Int,Int):Result<ValueRead,Diagnostic>=function(chars:Source,spans:Source,start:Int,input:Tree,id:Int,depth:Int):Result<ValueRead,Diagnostic>{
+ var tree:Tree=input;var index:Int=start;var selected:Int=id;var frames:Paged<InlineFrame>=empty<InlineFrame>();var level:Int=0;
+ loop while(true){
+  let node:Node=try lookup<Node>(tree->nodes,selected);
+  branch when{character(chars,index)=="{"=>{
+   let frame:InlineFrame=InlineFrame{id:selected,start:index};branch when{level<frames->count=>{frames=try replaceItem<InlineFrame>(frames,level,frame);},else=>{frames=push<InlineFrame>(frames,frame);}};level=level+1;
+   tree=try alter(tree,selected,3,false,node->tableSpan,node->valueSpan,"");index=space(chars,index+1);
+   branch when{character(chars,index)!="}"=>{
+    let key:KeyRead=try keyPath(chars,index);index=key->next;branch when{character(chars,index)!="="=>{return Result<ValueRead,Diagnostic>::Err(bad(chars,index));},else=>unit};index=space(chars,index+1);
+    let defined:Defined=try define(tree,selected,key,spans,4);tree=defined->tree;selected=defined->id;continue;
+   },else=>unit};
+  },else=>{
+   let value:TextRead=try quoted(chars,index,false);tree=try alter(tree,selected,4,false,node->tableSpan,try range(spans,index,value->next),value->value);index=value->next;
+  }};
+  loop while(level>0){
+   index=space(chars,index);let frame:InlineFrame=try lookup<InlineFrame>(frames,level-1);
+   branch when{character(chars,index)=="}"=>{
+    index=index+1;let owner:Node=try lookup<Node>(tree->nodes,frame->id);tree=try alter(tree,frame->id,3,true,owner->tableSpan,try range(spans,frame->start,index),"");level=level-1;
+   },character(chars,index)==","=>{
+    index=space(chars,index+1);let key:KeyRead=try keyPath(chars,index);index=key->next;branch when{character(chars,index)!="="=>{return Result<ValueRead,Diagnostic>::Err(bad(chars,index));},else=>unit};index=space(chars,index+1);
+    let defined:Defined=try define(tree,frame->id,key,spans,4);tree=defined->tree;selected=defined->id;break;
+   },else=>{return Result<ValueRead,Diagnostic>::Err(bad(chars,index));}};
+  };
+  branch when{level==0=>{return Result<ValueRead,Diagnostic>::Ok(ValueRead{tree:tree,next:index});},else=>unit};
+ };panic{"manifest value traversal invariant"}
+};
+let required:Function(Tree,Int,String):Result<Node,Diagnostic>=function(tree:Tree,parent:Int,name:String):Result<Node,Diagnostic>{
+ let id:Int=try child(tree,parent,name);let owner:Node=try lookup<Node>(tree->nodes,parent);
+ branch when{id<0=>{return Result<Node,Diagnostic>::Err(problem("manifest",owner->tableSpan,"missing required field: "+name));},else=>unit};lookup<Node>(tree->nodes,id)
+};
+let stringField:Function(Tree,Int,String):Result<Node,Diagnostic>=function(tree:Tree,parent:Int,name:String):Result<Node,Diagnostic>{
+ let node:Node=try required(tree,parent,name);branch when{node->kind!=4=>Result<Node,Diagnostic>::Err(problem("manifest",node->keySpan,"expected string: "+name)),else=>Result<Node,Diagnostic>::Ok(node)}
+};
+let versionValid:Function(String):Bool=function(value:String):Bool{
+ var parts:Int=0;var length:Int=0;var zero:Bool=false;
+ loop over(value->scalars() as c:String){branch when{c=="."=>{branch when{length==0=>{return false;},else=>unit};parts=parts+1;length=0;zero=false;},else=>{
+  branch when{!digit(c)||(zero&&length>0)=>{return false;},else=>unit};zero=length==0&&c=="0";length=length+1;
+ }};};parts==2&&length>0
+};
+let pathValid:Function(String):Bool=function(value:String):Bool{
+ var fragments:List<String>=List<String>[];loop over(value->scalars() as c:String){branch when{c=="\\"||c=="\0"=>{return false;},c=="/"=>{
+  branch when{!identifier(fragments->join(""))=>{return false;},else=>unit};fragments=List<String>[];
+ },else=>{fragments=fragments->append(c);}};};ends(fragments->join(""),".mgn")
+};
+let digestValid:Function(String):Bool=function(value:String):Bool{
+ branch when{value->length()!=64=>{return false;},else=>unit};loop over(value->scalars() as c:String){branch when{!(c=="a"||c=="b"||c=="c"||c=="d"||c=="e"||c=="f"||c=="0"||c=="1"||c=="2"||c=="3"||c=="4"||c=="5"||c=="6"||c=="7"||c=="8"||c=="9")=>{return false;},else=>unit};};true
+};
+let known:Function(Tree,Int,List<String>):Result<Unit,Diagnostic>=function(tree:Tree,parent:Int,names:List<String>):Result<Unit,Diagnostic>{
+ let owner:Node=try lookup<Node>(tree->nodes,parent);var i:Int=0;loop while(i<owner->children->count){let node:Node=try lookup<Node>(tree->nodes,try lookup<Int>(owner->children,i));var found:Bool=false;
+  loop over(names as name:String){branch when{name==node->name=>{found=true;},else=>unit};};branch when{!found=>{return Result<Unit,Diagnostic>::Err(problem("manifest",node->keySpan,"unknown field: "+node->name));},else=>unit};i=i+1;
+ };Result<Unit,Diagnostic>::Ok(unit)
 };
 public let parse:Function(String):Result<Manifest,Diagnostic>=function(text:String):Result<Manifest,Diagnostic>{
- let chars:List<String>=text->scalars();var index:Int=try lines(chars,0);
- var table:Bool=false;var dotted:Bool=false;var inlineTable:Bool=false;var inside:Bool=false;
- var name:String="";var nameSpan:Span=position(chars,0);var root:String="";var nameSeen:Bool=false;var rootSeen:Bool=false;
- loop while(index<chars->length()){
-  branch when{at(chars,index)=="["=>{
-   branch when{table||dotted||inlineTable=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};
-   let key:KeyRead=try keyPath(chars,index+1);index=key->next;
-   branch when{key->parts->length()!=1||at(key->parts,0)!="project"||at(chars,index)!="]"=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};
-   table=true;index=index+1;
+ let chars:Source=source(text);let spans:Source=chars;let origin:Span=try site(chars,0);
+ var tree:Tree=Tree{slots:create(),nodes:push<Node>(empty<Node>(),Node{parent:-1,name:"",kind:0,sealed:false,keySpan:origin,tableSpan:origin,valueSpan:origin,value:"",children:empty<Int>(),next:-2})};
+ var index:Int=try lines(chars,0);var current:Int=0;
+ loop while(index<chars->chars->count){
+  branch when{character(chars,index)=="["=>{
+   let first:Int=index;let key:KeyRead=try keyPath(chars,index+1);index=key->next;
+   branch when{character(chars,index)!="]"=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};index=index+1;
+   let defined:Defined=branch on define(tree,0,key,spans,1){Result<Defined,Diagnostic>::Ok(found:Defined)=>found,Result<Defined,Diagnostic>::Err(error:Diagnostic)=>{return Result<Manifest,Diagnostic>::Err(Diagnostic{phase:error->phase,span:try range(spans,first,index),message:error->message,related:error->related});}};tree=defined->tree;current=defined->id;let node:Node=try lookup<Node>(tree->nodes,current);
+   tree=try alter(tree,current,1,false,try range(spans,first,index),node->valueSpan,node->value);
   },else=>{
    let key:KeyRead=try keyPath(chars,index);index=key->next;
-   branch when{at(chars,index)!="="=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};index=space(chars,index+1);
-   let count:Int=key->parts->length();let first:String=at(key->parts,0);
-   branch when{!table&&!inside&&count==1&&first=="project"=>{
-    branch when{dotted||inlineTable||at(chars,index)!="{"=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};
-    inlineTable=true;inside=true;index=space(chars,index+1);
-    branch when{at(chars,index)=="}"=>{inside=false;index=index+1;},else=>{continue;}};
-   },else=>{
-    var field:String="";
-    branch when{table||inside=>{
-     branch when{count!=1=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};field=first;
-    },else=>{
-     branch when{inlineTable||count!=2||first!="project"=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};
-     dotted=true;field=at(key->parts,1);
-    }};
-    branch when{(field!="name"&&field!="root_namespace")||(field=="name"&&nameSeen)||(field=="root_namespace"&&rootSeen)=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};
-    let valueStart:Int=index;let value:TextRead=try quoted(chars,index,false);index=value->next;
-    branch when{field=="name"=>{name=value->value;nameSeen=true;let start:Span=position(chars,valueStart);nameSpan=Span{start:start->start,end:(position(chars,index))->start,line:start->line,column:start->column};},else=>{root=value->value;rootSeen=true;}};
-    branch when{inside=>{
-     index=space(chars,index);
-     branch when{at(chars,index)==","=>{index=space(chars,index+1);branch when{at(chars,index)=="}"=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};continue;},
-      at(chars,index)=="}"=>{inside=false;index=index+1;},
-      else=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));}};
-    },else=>unit};
-   }};
+   branch when{character(chars,index)!="="=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};index=space(chars,index+1);
+   let defined:Defined=try define(tree,current,key,spans,4);let value:ValueRead=try readValue(chars,spans,index,defined->tree,defined->id,0);tree=value->tree;index=value->next;
   }};
-  index=try comment(chars,space(chars,index));
-  branch when{index<chars->length()=>{index=try newline(chars,index);},else=>unit};
-  index=try lines(chars,index);
+  index=try comment(chars,space(chars,index));branch when{index<chars->chars->count=>{index=try newline(chars,index);},else=>unit};index=try lines(chars,index);
  };
- branch when{inside||!nameSeen||!rootSeen||!projectName(name)||!nameSpace(root)=>{return Result<Manifest,Diagnostic>::Err(bad(chars,index));},else=>unit};
- Result<Manifest,Diagnostic>::Ok(Manifest{name:name,root:root,nameSpan:nameSpan})
+ try known(tree,0,List<String>["project","dependencies"]);
+ let project:Node=try required(tree,0,"project");let projectId:Int=try child(tree,0,"project");try known(tree,projectId,List<String>["name","root_namespace"]);
+ let name:Node=try stringField(tree,projectId,"name");let root:Node=try stringField(tree,projectId,"root_namespace");
+ branch when{!projectName(name->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",name->valueSpan,"invalid project name"));},!nameSpace(root->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",root->valueSpan,"invalid root namespace"));},else=>unit};
+ var dependencies:List<Dependency>=List<Dependency>[];var dependenciesSpan:Span=origin;
+ let depsId:Int=try child(tree,0,"dependencies");branch when{depsId>=0=>{
+  let deps:Node=try lookup<Node>(tree->nodes,depsId);dependenciesSpan=deps->tableSpan;
+  branch when{deps->kind==4||deps->children->count==0=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",deps->tableSpan,"dependencies must be a nonempty table"));},else=>unit};
+  var d:Int=0;loop while(d<deps->children->count){let id:Int=try lookup<Int>(deps->children,d);let dep:Node=try lookup<Node>(tree->nodes,id);
+   branch when{!projectName(dep->name)||keyword(dep->name)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",dep->keySpan,"invalid dependency identifier"));},else=>unit};
+   try known(tree,id,List<String>["version","root_namespace","files"]);let version:Node=try stringField(tree,id,"version");let depRoot:Node=try stringField(tree,id,"root_namespace");let files:Node=try required(tree,id,"files");
+   branch when{!versionValid(version->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",version->valueSpan,"invalid dependency version"));},!nameSpace(depRoot->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",depRoot->valueSpan,"invalid dependency root namespace"));},files->kind==4||files->children->count==0=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",files->tableSpan,"files must be a nonempty table"));},else=>unit};
+   var directory:String="";var pins:List<FilePin>=List<FilePin>[];var f:Int=0;loop while(f<files->children->count){let file:Node=try lookup<Node>(tree->nodes,try lookup<Int>(files->children,f));
+    let shared:Bool=directory!=""&&starts(file->name,directory);
+    let path:String=branch when{shared=>cut(file->name,directory->length(),file->name->length()),else=>file->name};
+    branch when{!pathValid(path)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",file->keySpan,"invalid dependency file path"));},file->kind!=4||!digestValid(file->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",file->valueSpan,"expected lowercase SHA-256 digest"));},else=>unit};
+    branch when{!shared=>{
+     var last:Int=0;var cursor:Int=0;
+     loop over(path->scalars() as c:String){cursor=cursor+1;branch when{c=="/"=>{last=cursor;},else=>unit};};
+     directory=cut(path,0,last);
+    },else=>unit};
+    pins=pins->append(FilePin{path:file->name,digest:file->value,keySpan:file->keySpan,valueSpan:file->valueSpan});f=f+1;
+   };
+   dependencies=dependencies->append(Dependency{id:dep->name,root:depRoot->value,version:version->value,files:pins,filesSpan:files->tableSpan,idSpan:dep->keySpan,rootSpan:depRoot->valueSpan,versionSpan:version->valueSpan});d=d+1;
+  };
+ },else=>unit};
+ // Register validated roots in source order using a segment tree. Each
+ // intermediate node remembers the first root in its subtree for reverse overlap.
+ var namespaces:Tree=Tree{slots:create(),nodes:push<Node>(empty<Node>(),Node{parent:-1,name:"",kind:0,sealed:false,keySpan:origin,tableSpan:origin,valueSpan:origin,value:"",children:empty<Int>(),next:-2})};
+ var n:Int=1;loop while(n<tree->nodes->count){let value:Node=try lookup<Node>(tree->nodes,n);
+  branch when{value->name=="root_namespace"=>{
+   let owner:Node=try lookup<Node>(tree->nodes,value->parent);let affiliation:String=branch when{owner->name=="project"=>"project",else=>owner->name};
+   var segments:List<String>=List<String>[];var segment:String="";loop over(value->value->scalars() as c:String){branch when{c=="\\"=>{segments=segments->append(segment);segment="";},else=>{segment=segment+c;}};};segments=segments->append(segment);
+   var parent:Int=0;var p:Int=0;loop over(segments as part:String){
+    let ancestor:Node=try lookup<Node>(namespaces->nodes,parent);branch when{ancestor->kind==4=>{return Result<Manifest,Diagnostic>::Err(Diagnostic{phase:"manifest",span:value->valueSpan,message:"overlapping root namespaces: "+affiliation+" and "+ancestor->value,related:List<Related>[Related{path:"mognitio.toml",span:ancestor->valueSpan,message:"earlier root namespace"}]});},else=>unit};
+    var id:Int=try child(namespaces,parent,part);branch when{id<0=>{let added:Defined=try introduce(namespaces,parent,part,0,value->valueSpan);namespaces=added->tree;id=added->id;namespaces=try alter(namespaces,id,0,false,value->valueSpan,value->valueSpan,affiliation);},else=>unit};
+    let currentNode:Node=try lookup<Node>(namespaces->nodes,id);
+    branch when{p+1==segments->length()=>{
+     branch when{currentNode->kind==4||currentNode->children->count>0=>{return Result<Manifest,Diagnostic>::Err(Diagnostic{phase:"manifest",span:value->valueSpan,message:"overlapping root namespaces: "+affiliation+" and "+currentNode->value,related:List<Related>[Related{path:"mognitio.toml",span:currentNode->valueSpan,message:"earlier root namespace"}]});},else=>unit};
+     namespaces=try alter(namespaces,id,4,false,value->valueSpan,value->valueSpan,affiliation);
+    },else=>unit};parent=id;p=p+1;
+   };
+  },else=>unit};n=n+1;
+ };
+ Result<Manifest,Diagnostic>::Ok(Manifest{name:name->value,root:root->value,nameSpan:name->valueSpan,rootSpan:root->valueSpan,dependencies:dependencies,dependenciesSpan:dependenciesSpan})
 };

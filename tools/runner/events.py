@@ -6,7 +6,7 @@ RECORD = struct.Struct("<4sHHQQIIQ")
 NO_SITE = (1 << 64) - 1
 KINDS = ("success", "assertion", "panic", "overflow", "division-by-zero",
          "remainder-by-zero", "string-index-out-of-bounds", "string-size-overflow",
-         "list-length-overflow", "allocation-failed", "bytes-length-overflow")
+         "list-length-overflow", "allocation-failed", "bytes-length-overflow", "allocation-failed")
 STAGES = ("unknown", "initialization", "body")
 
 
@@ -18,6 +18,7 @@ class ProtocolError(Exception):
 class Outcome:
     ordinal: int
     site_count: int
+    site_masks: tuple[int, ...] = ()
     state: str = "not_run"
     stage: str = "unknown"
     kind: str | None = None
@@ -49,7 +50,7 @@ class Events:
         del self.buffer[:offset]
 
     def _accept(self, magic, version, tag, ordinal, sequence, stage, kind, site):
-        if (magic != b"MGNT" or version != 4 or ordinal != self.outcome.ordinal
+        if (magic != b"MGNT" or version != 5 or ordinal != self.outcome.ordinal
                 or sequence != self.sequence or self.terminal is not None):
             raise ProtocolError("Invalid test event header or sequence")
         if tag == 1:
@@ -64,9 +65,16 @@ class Events:
             self.outcome.stage = STAGES[stage]
         elif tag == 3:
             if (self.outcome.state != "running" or stage != self.stage or stage not in (1, 2)
-                    or kind >= len(KINDS) or (kind == 0 and stage != 2)):
+                    or kind not in (0, 1, 2, 3, 4, 7, 8, 9, 10, 11)
+                    or (kind == 0 and stage != 2) or (kind == 11 and stage != 1)):
                 raise ProtocolError("Invalid terminal event")
-            if (kind == 1 and site >= self.outcome.site_count) or (kind != 1 and site != NO_SITE):
+            if kind in (0, 11):
+                valid = site == NO_SITE
+            else:
+                masks = self.outcome.site_masks
+                valid = (site < self.outcome.site_count and len(masks) == self.outcome.site_count
+                         and bool(masks[site] & (1 << kind)))
+            if not valid:
                 raise ProtocolError("Invalid terminal site")
             self.terminal = kind, site
         else:
@@ -92,5 +100,5 @@ class Events:
         if returncode != expected:
             raise ProtocolError("Test terminal disagrees with process status")
         self.outcome.kind = KINDS[kind] if kind else None
-        self.outcome.site = site if kind == 1 else None
+        self.outcome.site = site if site != NO_SITE else None
         self.outcome.state = {0: "passed", 1: "failed"}.get(kind, "errors")

@@ -1,0 +1,10 @@
+namespace Mgnc\Utf8;
+// Input is a Unicode scalar, checked by the caller.
+public let appendScalar:Function(List<Int>,Int):List<Int>=function(initial:List<Int>,value:Int):List<Int>{
+ var bytes:List<Int>=initial;
+ branch when{value<128=>{bytes=bytes->append(value);},
+ value<2048=>{bytes=bytes->append(192+value/64)->append(128+value%64);},
+ value<65536=>{bytes=bytes->append(224+value/4096)->append(128+(value/64)%64)->append(128+value%64);},
+ else=>{bytes=bytes->append(240+value/262144)->append(128+(value/4096)%64)->append(128+(value/64)%64)->append(128+value%64);}};
+ bytes
+};

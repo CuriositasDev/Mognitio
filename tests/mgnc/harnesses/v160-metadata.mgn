@@ -1,6 +1,7 @@
 namespace Mgnc;
 use Mgnc\Data\{Diagnostic,lookup,problem,Span};
 use Mgnc\Syntax\{Parent};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\SemanticValues\{Node,Symbol,FunctionInfo};
@@ -11,8 +12,8 @@ let require:Function(Bool,String):Result<Unit,Diagnostic>=function(condition:Boo
  branch when{condition=>Result<Unit,Diagnostic>::Ok(unit),else=>Result<Unit,Diagnostic>::Err(problem("internal",Span{start:0,end:0,line:1,column:1},message))}
 };
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
- let source:SourceUnit=SourceUnit{path:"probe.mgn",displayPath:"probe.mgn",relativePath:"probe.mgn",expectedNamespace:"",text:"namespace App;type Choice=sum{Empty;Text(String);};let main:Function(List<String>):Int=function(args:List<String>):Int{let literal:String=\"a\\0\\u{1f600}終\";let outer:Function():Function():String=function():Function():String{function():String{literal}};loop over(args as argument:String){discard argument;};branch on Choice::Text(literal){Choice::Empty=>0,Choice::Text(content:String)=>content->length()}};"};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
+ let source:SourceUnit=SourceUnit{owner:"",path:"probe.mgn",displayPath:"probe.mgn",relativePath:"probe.mgn",expectedNamespace:"",text:"namespace App;type Choice=sum{Empty;Text(String);};let main:Function(List<String>):Int=function(args:List<String>):Int{let literal:String=\"a\\0\\u{1f600}終\";let outer:Function():Function():String=function():Function():String{function():String{literal}};loop over(args as argument:String){discard argument;};branch on Choice::Text(literal){Choice::Empty=>0,Choice::Text(content:String)=>content->length()}};"};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
  var literals:Int=0;var loops:Int=0;var patterns:Int=0;var nested:Int=0;
  loop over(semantic->state->nodes->pages->append(semantic->state->nodes->tail) as page:List<Node>){loop over(page as node:Node){
   branch when{node->operation=="string"=>{

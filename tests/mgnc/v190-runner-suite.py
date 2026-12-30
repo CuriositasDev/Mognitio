@@ -21,7 +21,7 @@ CHILD = """#!/usr/bin/python3
 import os, struct, sys
 ordinal = int(sys.argv[1])
 def put(seq, tag, stage=0, kind=0, site=2**64-1):
-    os.write(3,struct.pack('<IHHQQIIQ',0x544e474d,4,tag,ordinal,seq,stage,kind,site))
+    os.write(3,struct.pack('<IHHQQIIQ',0x544e474d,5,tag,ordinal,seq,stage,kind,site))
 put(0,1)
 assert os.read(4,1)==b'\\x01'
 put(1,2,1)
@@ -33,7 +33,7 @@ elif ordinal==1:
     put(3,3,2,1,0)
     sys.exit(5)
 elif ordinal==2:
-    put(3,3,2,2)
+    put(3,3,2,2,1)
     os.write(5,b'failure\\n')
     sys.exit(4)
 else:
@@ -50,7 +50,7 @@ class SuiteTests(unittest.TestCase):
         self.image.write_text(CHILD)
         self.image.chmod(0o755)
         pos = Span("src/a.mgn", 2, 3, 12, 18)
-        self.cases = [Case(f"src/a.mgn::App::{name}", pos, (pos,)) for name in ("a", "b", "c", "d")]
+        self.cases = [Case(f"src/a.mgn::App::{name}", pos, (pos,pos), (2,4)) for name in ("a", "b", "c", "d")]
 
     def invoke(self, count, **kwargs):
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:

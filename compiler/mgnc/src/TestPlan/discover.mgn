@@ -16,6 +16,7 @@ public let discover:Function(State):Result<Paged<TestCase>,Diagnostic>=function(
  var file:Int=0;
  loop while(file<headers->input->sources->length()){
   let sourceModule:Module=try lookup<Module>(headers->modules,file);
+  branch when{sourceModule->source->owner!=""=>{file=file+1;continue;},else=>unit};
   loop over(sourceModule->declarations as id:Int){
    let declared:Declaration=try lookup<Declaration>(headers->declarations,id);
    branch when{declared->attributes->length()>0=>{

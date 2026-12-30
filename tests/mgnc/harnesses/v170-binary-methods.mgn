@@ -1,5 +1,6 @@
 namespace Mgnc;
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,lookup};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\WholePipeline\{prepare};
@@ -21,8 +22,8 @@ let reject:Function(Result<Unit,Diagnostic>,String):Result<Unit,Diagnostic>=func
 };
 
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
- let span:Span=Span{start:0,end:0,line:1,column:1};let input:SourceUnit=SourceUnit{path:"binary.mgn",displayPath:"binary.mgn",relativePath:"binary.mgn",expectedNamespace:"",text:"namespace App;use Std\\Numeric\\{Bits};use Std\\Binary\\{ByteOrder};let main:Function(List<String>):Int=function(args:List<String>):Int{discard Bits<64>{9223372036854775808}->toBytes(ByteOrder::LittleEndian);0};"};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
+ let span:Span=Span{start:0,end:0,line:1,column:1};let input:SourceUnit=SourceUnit{owner:"",path:"binary.mgn",displayPath:"binary.mgn",relativePath:"binary.mgn",expectedNamespace:"",text:"namespace App;use Std\\Numeric\\{Bits};use Std\\Binary\\{ByteOrder};let main:Function(List<String>):Int=function(args:List<String>):Int{discard Bits<64>{9223372036854775808}->toBytes(ByteOrder::LittleEndian);0};"};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
  let plan:Native=try prepare(semantic);let code:Code=flush(try emit(plan));try machine(plan,code);try layouts(plan->concrete,plan->layouts);let entries:List<Helper>=registry(List<Int>[]);
  var mode:Int=0;loop while(mode<2){var changed:List<Helper>=List<Helper>[];loop over(entries as item:Helper){branch when{item->id==69=>{changed=changed->append(Helper{id:item->id,stack:branch when{mode==0=>false,else=>item->stack},arguments:branch when{mode==1=>List<Int>[0,0,0,0,3,3],else=>item->arguments},result:item->result,managedAllocation:item->managedAllocation,mayFail:item->mayFail,terminal:item->terminal,clobbers:item->clobbers,dependencies:item->dependencies,roots:item->roots});},else=>{changed=changed->append(item);}};};try reject(helpers(changed,code),branch when{mode==0=>"binary helper signature",else=>"binary helper argument kinds"});mode=mode+1;};
  var call:Int= -1;var ordinal:Int=0;loop over(code->records->pages->append(code->records->tail) as page:List<Record>){loop over(page as item:Record){branch when{item->kind==2&&item->target==69&&call<0=>{call=ordinal;},else=>unit};ordinal=ordinal+1;};};try require(call>=6,span,"binary encode call");

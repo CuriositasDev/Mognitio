@@ -3,6 +3,7 @@ use Mgnc\Data\{Diagnostic,lookup};
 use Mgnc\WholeNativeData\{Native,Procedure};
 use Mgnc\WholeConcrete\{Instance};
 use Mgnc\WholeIR\{Body,Block,Operation,Terminator};
+use Mgnc\WholeScalarLookup\{selected as scalarLoop,emit as decodeScalar};
 use Mgnc\WholeFrame\{begin,end,offset,acceptArguments};
 use Mgnc\WholeNativeOperation\{emit as operation};
 use Mgnc\Machine\{Code,label,jump};
@@ -12,17 +13,19 @@ use Mgnc\WholeABI\{assertionFailure};
 use Mgnc\WholeChecks\{require};
 use Mgnc\Tables\{atList};
 use Mgnc\SuitePlan\{Mode,Suite};
-use Mgnc\SuiteMachine\{offset as suiteOffset};
-use Mgnc\IntMap\{get as findSite};
+use Mgnc\SuiteMachine\{offset as suiteOffset,position as testPosition};
+use Mgnc\IntMap\{Map as OwnerMap,create as emptyOwners,get as findSite};
 use Mgnc\WholeRootProjection\{immediates};
 use Mgnc\PruneMemo\{Map,get,put,create};
 public let emit:Function(Code,Native,Mode):Result<Code,Diagnostic>=function(initial:Code,plan:Native,mode:Mode):Result<Code,Diagnostic>{
+ let scalars:OwnerMap=branch on mode{Mode::Testing(suite:Suite)=>emptyOwners(),Mode::Ordinary=>try scalarLoop(plan),Mode::Application=>try scalarLoop(plan)};
  var code:Code=initial;var owner:Int=0;
  loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
   let body:Body=instance->body;let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);
   let proven:Map=try immediates(plan->concrete->types,body);
   code=try begin(label(code,procedure->entry),procedure->frame,body->parameters,body->captures,procedure->entryRoots);
-  code=acceptArguments(code,body->parameters->length());
+  code=acceptArguments(code,body->parameters->length());branch on mode{Mode::Testing(suite:Suite)=>{code=testPosition(code,suiteOffset(plan),-1);},Mode::Ordinary=>unit,Mode::Application=>unit};
+  branch when{(try findSite(scalars,owner))>=0=>{code=decodeScalar(code,procedure);},else=>unit};
   // Emit a jump chain in execution order. Keep every original label, even
   // for empty blocks. Back edges and joins into emitted code need a jump.
   // The monotone scan also emits unreachable blocks exactly once.
@@ -30,7 +33,7 @@ public let emit:Function(Code,Native,Mode):Result<Code,Diagnostic>=function(init
   loop while(blockId<body->blocks->count){
    emitted=try put(emitted,blockId,1);
    let block:Block=try lookup<Block>(body->blocks,blockId);
-   code=label(code,procedure->blocks+blockId);var operationId:Int=0;loop over(block->operations as op:Operation){code=label(code,try atList<Int>(try lookup<List<Int>>(procedure->operationLabels,blockId),operationId));code=try operation(code,plan,owner,blockId,operationId,op,proven);operationId=operationId+1;};
+   code=label(code,procedure->blocks+blockId);var operationId:Int=0;loop over(block->operations as op:Operation){code=label(code,try atList<Int>(try lookup<List<Int>>(procedure->operationLabels,blockId),operationId));branch on mode{Mode::Testing(suite:Suite)=>{let site:Int=try findSite(suite->byLabel,try atList<Int>(try lookup<List<Int>>(procedure->operationLabels,blockId),operationId));branch when{site>=0=>{code=testPosition(code,suiteOffset(plan),site);},else=>unit};},Mode::Ordinary=>unit,Mode::Application=>unit};code=try operation(code,plan,owner,blockId,operationId,op,proven);branch on mode{Mode::Testing(suite:Suite)=>{let site:Int=try findSite(suite->byLabel,try atList<Int>(try lookup<List<Int>>(procedure->operationLabels,blockId),operationId));branch when{site>=0=>{code=testPosition(code,suiteOffset(plan),-1);},else=>unit};},Mode::Ordinary=>unit,Mode::Application=>unit};operationId=operationId+1;};
    code=label(code,try lookup<Int>(procedure->terminatorLabels,blockId));let term:Terminator=block->terminator;let name:String=term->code;
    branch when{name=="jump"=>{
      let target:Int=try atList<Int>(term->targets,0);
@@ -42,11 +45,11 @@ public let emit:Function(Code,Native,Mode):Result<Code,Diagnostic>=function(init
     name=="return"=>{code=load(code,0,5,offset(try atList<Int>(term->inputs,0)));code=end(code,procedure->frame);},
     name=="assertion"=>{let location:Int=try literal(plan,owner,blockId,-1,term->origin->span);
      branch on mode{Mode::Ordinary=>{code=symbol(code,7,location);},Mode::Application=>{code=symbol(code,7,location);},Mode::Testing(suite:Suite)=>{
-      let site:Int=try findSite(suite->byLabel,location);try require(site>=0,term->origin->span,"unmapped test assertion site");
-      code=immediate(code,0,site);code=store(code,15,suiteOffset(plan)+24,0);
+      let site:Int=try findSite(suite->byLabel,try lookup<Int>(procedure->terminatorLabels,blockId));try require(site>=0,term->origin->span,"unmapped test assertion site");
+      code=testPosition(code,suiteOffset(plan),site);
      }};
      code=jump(code,List<Int>[233],assertionFailure);},
-    name=="panic"=>{code=load(code,7,5,offset(try atList<Int>(term->inputs,0)));code=jump(code,List<Int>[233],3);},
+    name=="panic"=>{branch on mode{Mode::Testing(suite:Suite)=>{let site:Int=try findSite(suite->byLabel,try lookup<Int>(procedure->terminatorLabels,blockId));try require(site>=0,term->origin->span,"unmapped test panic site");code=testPosition(code,suiteOffset(plan),site);},Mode::Ordinary=>unit,Mode::Application=>unit};code=load(code,7,5,offset(try atList<Int>(term->inputs,0)));code=jump(code,List<Int>[233],3);},
     else=>{try require(name=="unreachable",term->origin->span,"native terminator");code=jump(code,List<Int>[233],2);}
    };
    loop while(cursor<body->blocks->count&&(try get(emitted,cursor))>=0){cursor=cursor+1;};

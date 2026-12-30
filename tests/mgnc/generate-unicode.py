@@ -3,7 +3,7 @@
 from pathlib import Path
 import argparse
 PREFIX = 'namespace Mgnc\\WholeUnicode;\n// Generated scalar enumeration; see tests/mgnc/generate-unicode.py.\nuse Mgnc\\TextUtil\\{code as ascii};\nuse Mgnc\\Data\\{Span,Diagnostic,problem};\n'
-SUFFIX = '\n\npublic let number:Function(String):Int=function(scalar:String):Int{\n let ordinary:Int=ascii(scalar);branch when{ordinary>=0=>{return ordinary;},else=>unit};var value:Int=0;loop over(pages as page:String){loop over(page->scalars() as candidate:String){branch when{candidate==scalar=>{return value;},else=>unit};value=value+1;branch when{value==55296=>{value=57344;},else=>unit};};};-1\n};\n'
+SUFFIX = '\n\nlet ordinal:Function(String):Int=function(scalar:String):Int{\n var value:Int=0;loop over(pages as page:String){loop over(page->scalars() as candidate:String){branch when{candidate==scalar=>{return value;},else=>unit};value=value+1;branch when{value==55296=>{value=57344;},else=>unit};};};-1\n};\npublic let number:Function(String):Int=function(scalar:String):Int{\n let ordinary:Int=ascii(scalar);branch when{ordinary>=0=>ordinary,else=>ordinal(scalar)}\n};\n'
 DECODE = '''
 // The surrogate gap shortens the D000 page. E000 starts a new page.
 public let fromCodePoint:Function(Int):Result<String,Diagnostic>=function(value:Int):Result<String,Diagnostic>{
@@ -23,11 +23,7 @@ public let fromCodePoint:Function(Int):Result<String,Diagnostic>=function(value:
 
 def generate():
     def escaped(value):
-        if value < 32 or value >= 127:
-            return "\\u{"+format(value,"x")+"}"
-        if value in (34,92):
-            return "\\"+chr(value)
-        return chr(value)
+        return "\\u{"+format(value,"x")+"}"
     pages=['"'+''.join(escaped(value) for value in range(index,min(index+4096,0x110000)) if not 0xD800<=value<=0xDFFF)+'"' for index in range(0,0x110000,4096)]
     return PREFIX+"let pages:List<String>=List<String>[\n"+",\n".join(pages)+"];"+SUFFIX+DECODE
 def main():

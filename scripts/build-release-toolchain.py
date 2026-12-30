@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate one isolated 2.0.1 series from the signed formal 2.0.0 payload."""
+"""Generate one isolated 2.1.0 series from the signed formal 2.0.1 payload."""
 import argparse
 from pathlib import Path
 import sys

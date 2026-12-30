@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Verify local dependency snapshots and byte-exact tool projections natively."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.selfhost.analysis import analyze as lsp_analyze
+from tools.selfhost.mcp_query import query, ToolError
+
+DEPENDENCY = "namespace Stamp; public let revision:Int=1;\n"
+APPLICATION = "namespace Docs; // 😀\r\nuse Stamp\\{revision};\r\nlet result:Int=revision;\r\n"
+
+
+def manifest(text=DEPENDENCY, filename="value.mgn", version="1.0.0"):
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    return ('[project]\nname="docs"\nroot_namespace="Docs"\n'
+            '[dependencies.stamp]\nversion="' + version + '"\nroot_namespace="Stamp"\n'
+            '[dependencies.stamp.files]\n"' + filename + '"="' + digest + '"\n')
+
+
+def check(compiler, build):
+    with tempfile.TemporaryDirectory(prefix="mgn-v210-tools-") as temporary:
+        root = Path(temporary)
+        source = root / "src/docs.mgn"
+        dependency = root / "src/Deps/stamp/value.mgn"
+        dependency.parent.mkdir(parents=True)
+        source.write_bytes(APPLICATION.encode())
+        dependency.write_bytes(DEPENDENCY.encode())
+        config = root / "mognitio.toml"
+        config.write_text(manifest())
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            def call(operation, **arguments):
+                return query(fd, compiler, build, operation, arguments)
+
+            def error(code, name, **arguments):
+                try:
+                    call(name, **arguments)
+                except ToolError as fault:
+                    assert fault.code == code, (fault.code, code, fault.message)
+                    return fault
+                raise AssertionError(("Expected failure", code, name))
+
+            inspected = call("project.inspect")
+            assert inspected["data"] == {"name": "docs", "rootNamespace": "Docs",
+                                         "files": ["src/Deps/stamp/value.mgn", "src/docs.mgn"]}
+            snap = inspected["snapshot"]
+            point = {"path": "src/docs.mgn", "position": {"line": 2, "character": 15}, "snapshot": snap}
+            definition = call("symbol.definition", **point)["data"]["symbol"]
+            assert definition["name"] == "revision" and definition["location"]["path"] == "src/Deps/stamp/value.mgn", definition
+            assert call("type.describe", **point)["data"]["type"] == "Int"
+            references = call("symbol.references", **point)["data"]["references"]
+            assert references and all(row["path"] == "src/docs.mgn" for row in references), references
+            assert call("symbol.find", name="revision")["data"]["symbols"][0] == definition
+            assert call("diagnostic.list")["data"]["diagnostics"] == []
+            print("PASS local dependency definitions, references, types, application identity and diagnostics", flush=True)
+
+            bad = APPLICATION.replace("revision};", "revision, absentName};")
+            source.write_bytes(bad.encode())
+            diagnostic = call("diagnostic.list")["data"]["diagnostics"][0]
+            assert diagnostic["location"] == {"path": "src/docs.mgn", "range": {
+                "start": {"line": 1, "character": 21}, "end": {"line": 1, "character": 31}}}, diagnostic
+            error("analysis_incomplete", "symbol.definition", **dict(point, snapshot=call("project.inspect")["snapshot"]))
+            source.write_bytes(APPLICATION.encode())
+            print("PASS CRLF and supplementary Unicode retain exact diagnostic positions", flush=True)
+
+            changed = DEPENDENCY.replace("=1", "=2")
+            dependency.write_bytes(changed.encode())
+            fault = error("project_invalid", "symbol.definition", **point)
+            assert fault.target == "mognitio.toml" and "stamp" in fault.message, fault.message
+            with tempfile.TemporaryDirectory(prefix="mgn-v210-lsp-") as directory:
+                result = lsp_analyze(compiler, build, 9, Path(directory), {
+                    "root": str(root), "manifest": manifest(),
+                    "sources": {"src/docs.mgn": APPLICATION, "src/Deps/stamp/value.mgn": changed}})
+            assert not result["complete"] and all(result["tokens"].values())
+            assert result["diagnostics"][0]["path"] == "mognitio.toml", result
+            config.write_text(manifest(changed, version="1.0.1"))
+            error("snapshot_changed", "symbol.definition", **point)
+            assert call("symbol.definition", **{key:value for key,value in point.items() if key != "snapshot"})["data"]["symbol"] == definition
+            print("PASS hash rejection, unsaved dependency syntax fallback and updated snapshot", flush=True)
+
+            dependency.write_bytes(b"\xff")
+            fault = error("project_invalid", "diagnostic.list")
+            assert fault.target == "src/Deps/stamp/value.mgn", fault.target
+            dependency.write_bytes(changed.encode())
+            moved = dependency.with_name("renamed.mgn")
+            dependency.rename(moved)
+            for snapshot in (snap, None):
+                arguments = {"path": "src/Deps/stamp/value.mgn", "position": {"line": 0, "character": 28}}
+                if snapshot:
+                    arguments["snapshot"] = snapshot
+                error("project_invalid", "symbol.definition", **arguments)
+            config.write_text(manifest(changed, "renamed.mgn", "1.0.1"))
+            error("snapshot_changed", "symbol.definition", path="src/Deps/stamp/value.mgn", position={"line": 0, "character": 28}, snapshot=snap)
+            error("out_of_scope", "symbol.definition", path="src/Deps/stamp/value.mgn", position={"line": 0, "character": 28})
+            assert call("project.inspect")["data"]["files"][0] == "src/Deps/stamp/renamed.mgn"
+            print("PASS invalid UTF-8 and rename precedence with same-session recovery", flush=True)
+        finally:
+            os.close(fd)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, required=True)
+    parser.add_argument("--build", required=True)
+    args = parser.parse_args()
+    check(args.compiler.resolve(), args.build)

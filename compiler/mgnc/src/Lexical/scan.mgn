@@ -2,8 +2,8 @@ namespace Mgnc\Lexical;
 use Mgnc\Data\{Paged,empty,push,Span,Diagnostic,problem};
 use Mgnc\TokenStorage\{TokenStore,emptyTokens,addToken};
 use Mgnc\Source\{Site,Lexeme,Snapshot};
-use Mgnc\Width\{scalarWidth,ascii10,ascii100,ascii101,ascii102,ascii103,ascii104,ascii105,ascii106,ascii107,ascii108,ascii109,ascii110,ascii111,ascii112,ascii113,ascii114,ascii115,ascii116,ascii117,ascii118,ascii119,ascii120,ascii121,ascii122,ascii123,ascii124,ascii125,ascii13,ascii32,ascii33,ascii34,ascii35,ascii37,ascii38,ascii40,ascii41,ascii42,ascii43,ascii44,ascii45,ascii47,ascii48,ascii49,ascii50,ascii51,ascii52,ascii53,ascii54,ascii55,ascii56,ascii57,ascii58,ascii59,ascii60,ascii61,ascii62,ascii64,ascii65,ascii66,ascii67,ascii68,ascii69,ascii70,ascii71,ascii72,ascii73,ascii74,ascii75,ascii76,ascii77,ascii78,ascii79,ascii80,ascii81,ascii82,ascii83,ascii84,ascii85,ascii86,ascii87,ascii88,ascii89,ascii9,ascii90,ascii91,ascii92,ascii93,ascii95,ascii97,ascii98,ascii99};
-type WidthEntry=product{scalar:String;width:Int;};
+use Mgnc\WholeUnicode\{number as scalarNumber};
+use Mgnc\Width\{ascii10,ascii100,ascii101,ascii102,ascii103,ascii104,ascii105,ascii106,ascii107,ascii108,ascii109,ascii110,ascii111,ascii112,ascii113,ascii114,ascii115,ascii116,ascii117,ascii118,ascii119,ascii120,ascii121,ascii122,ascii123,ascii124,ascii125,ascii13,ascii32,ascii33,ascii34,ascii35,ascii37,ascii38,ascii40,ascii41,ascii42,ascii43,ascii44,ascii45,ascii47,ascii48,ascii49,ascii50,ascii51,ascii52,ascii53,ascii54,ascii55,ascii56,ascii57,ascii58,ascii59,ascii60,ascii61,ascii62,ascii64,ascii65,ascii66,ascii67,ascii68,ascii69,ascii70,ascii71,ascii72,ascii73,ascii74,ascii75,ascii76,ascii77,ascii78,ascii79,ascii80,ascii81,ascii82,ascii83,ascii84,ascii85,ascii86,ascii87,ascii88,ascii89,ascii9,ascii90,ascii91,ascii92,ascii93,ascii95,ascii97,ascii98,ascii99};
 let isLetter: Function(String): Bool = function(scalar: String): Bool {
     scalar == ascii97 || scalar == ascii98 || scalar == ascii99 || scalar == ascii100 || scalar == ascii101 || scalar == ascii102 || scalar == ascii103 || scalar == ascii104 || scalar == ascii105 || scalar == ascii106 || scalar == ascii107 || scalar == ascii108 || scalar == ascii109 || scalar == ascii110 || scalar == ascii111 || scalar == ascii112 || scalar == ascii113 || scalar == ascii114 || scalar == ascii115 || scalar == ascii116 || scalar == ascii117 || scalar == ascii118 || scalar == ascii119 || scalar == ascii120 || scalar == ascii121 || scalar == ascii122 || scalar == ascii65 || scalar == ascii66 || scalar == ascii67 || scalar == ascii68 || scalar == ascii69 || scalar == ascii70 || scalar == ascii71 || scalar == ascii72 || scalar == ascii73 || scalar == ascii74 || scalar == ascii75 || scalar == ascii76 || scalar == ascii77 || scalar == ascii78 || scalar == ascii79 || scalar == ascii80 || scalar == ascii81 || scalar == ascii82 || scalar == ascii83 || scalar == ascii84 || scalar == ascii85 || scalar == ascii86 || scalar == ascii87 || scalar == ascii88 || scalar == ascii89 || scalar == ascii90 || scalar == ascii95
 };
@@ -46,7 +46,6 @@ public let scan:Function(String,Bool):Result<Scan,Diagnostic>=function(source:St
  var tokens:TokenStore=emptyTokens();
  // Reuse a repeated scalar across chunk boundaries, including ASCII runs.
  var previousScalar:String="";var previousWidth:Int=0;
- var cache:List<WidthEntry>=List<WidthEntry>[];
  // 0 normal, 1 identifier, 2 decimal, 3 comment, 4 pending operator,
  // 5 string, 6 escape, 7 unicode opening brace, 8 unicode digits.
  var state:Int=0;var text:String="";var fragments:List<String>=List<String>[];
@@ -58,10 +57,11 @@ public let scan:Function(String,Bool):Result<Scan,Diagnostic>=function(source:St
   loop over(chunk->scalars() as scalar:String){
    var width:Int=previousWidth;
    branch when{scalar!=previousScalar=>{
-    width=0;
-    branch when{cache->length()>0=>{loop over(cache as cached:WidthEntry){branch when{cached->scalar==scalar=>{width=cached->width;break;},else=>unit};};
-    },else=>unit};
-    branch when{width==0=>{width=scalarWidth(scalar);branch when{width>1=>{cache=cache->append(WidthEntry{scalar:scalar,width:width});},else=>unit};},else=>unit};
+    // The input decoder supplies exactly one valid scalar. Reuse the
+    // checked ordinal lookup instead of scanning all narrower scalars
+    // and retaining an ever-growing cache for distinct characters.
+    let value:Int=scalarNumber(scalar);
+    width=branch when{value<128=>1,value<2048=>2,value<65536=>3,else=>4};
     previousScalar=scalar;previousWidth=width;
    },else=>unit};
    let hereStart:Int=offset;let hereLine:Int=line;let hereColumn:Int=column;let hereScalar:Int=scalarIndex;

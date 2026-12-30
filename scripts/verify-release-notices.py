@@ -77,7 +77,7 @@ class VisibleNotice(HTMLParser):
 def verify_release(source, release):
     source_notices(source)
     version = (source / "VERSION").read_text().strip()
-    if version not in ("2.0.0", "2.0.1"):
+    if version not in ("2.0.0", "2.0.1", "2.1.0"):
         raise ValueError("Unsupported formal release version")
     if (not isinstance(release, dict) or release.get("isDraft") is not True
             or release.get("tagName") != "v" + version):

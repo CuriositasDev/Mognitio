@@ -16,8 +16,8 @@ use Mgnc\Machine\{Code,Record,flush};
 use Mgnc\WholeNativeData\{Native,Layouts};
 use Mgnc\WholeNativeStartup\{entryStack,acquireContext,contextBytes};
 use Mgnc\SuiteStartup\{emit as testing};
-use Mgnc\SuitePlan\{Suite};
-use Mgnc\WholeContextCheck\{verify};
+use Mgnc\SuitePlan\{Suite,Mode};
+use Mgnc\WholeContextCheck\{verifyMode};
 use Mgnc\WholeInteger\{emit as integers};
 use Mgnc\WholeHelpers\{Helper,registry,contains};
 use Mgnc\WholeChecks\{require};
@@ -28,22 +28,23 @@ let plan:Function(Int,Int,Int):Native=function(globals:Int,modules:Int,revision:
 let rejected:Function(Result<Unit,Diagnostic>):Bool=function(result:Result<Unit,Diagnostic>):Bool{branch on result{Result<Unit,Diagnostic>::Err(error:Diagnostic)=>true,Result<Unit,Diagnostic>::Ok(value:Unit)=>false}};
 let badSize:Function(Int,Int,Int):Bool=function(g:Int,m:Int,e:Int):Bool{branch on contextBytes(g,m,e){Result<Int,Diagnostic>::Err(error:Diagnostic)=>true,Result<Int,Diagnostic>::Ok(size:Int)=>false}};
 let change:Function(Code,Int,Int,Int):Code=function(code:Code,site:Int,value:Int,target:Int):Code{var records:Paged<Record>=empty<Record>();var i:Int=0;loop over(code->records->pages->append(code->records->tail) as page:List<Record>){loop over(page as record:Record){records=push<Record>(records,branch when{i==site=>Record{kind:record->kind,bytes:record->bytes,value:value,target:target},else=>record});i=i+1;};};Code{records:records,nextLabel:code->nextLabel,pending:List<Int>[]}};
+let checked:Function(Native,Code,Int):Result<Unit,Diagnostic>=function(native:Native,code:Code,mode:Int):Result<Unit,Diagnostic>{verifyMode(native,code,branch when{mode==2=>Mode::Testing(Suite{entries:table(1)}),mode==1=>Mode::Application,else=>Mode::Ordinary})};
 let exercise:Function(Int,Int,Int):Result<Unit,Diagnostic>=function(globals:Int,modules:Int,mode:Int):Result<Unit,Diagnostic>{
  let p:Native=plan(globals,modules,4);let initial:Code=Code{records:empty<Record>(),nextLabel:256,pending:List<Int>[]};
  let code:Code=flush(try branch when{mode==2=>testing(initial,p,Suite{entries:table(1)}),else=>acquireContext(entryStack(initial,mode==1),p,0,1)});
- try verify(p,code);try require(rejected(verify(plan(globals,modules,3),code)),span,"old plan revision rejected");
+ try checked(p,code,mode);try require(rejected(checked(plan(globals,modules,3),code,mode)),span,"old plan revision rejected");
  var site:Int=0;loop while(site<code->records->count){let record:Record=try lookup<Record>(code->records,site);branch when{record->kind==5&&record->target==176=>{break;},else=>unit};site=site+1;};
- loop over(List<Int>[-8,2,12,18] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);try require(rejected(verify(p,change(code,site+position,record->value-16,record->target))),span,"context mutant rejected");};
- try require(rejected(verify(p,change(code,site,0,128))),span,"missing ABI identifier rejected");
+ loop over(List<Int>[-8,2,12,18] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);try require(rejected(checked(p,change(code,site+position,record->value-16,record->target),mode)),span,"context mutant rejected");};
+ try require(rejected(checked(p,change(code,site,0,128),mode)),span,"missing ABI identifier rejected");
  // Every fixed-context store must retain its exact ABI displacement. In
  // particular, globalMask must never overwrite either integer scratch word.
  loop over(List<Int>[17,-1,5,7,9,11,13,15,19,21,23] as position:Int){
   let record:Record=try lookup<Record>(code->records,site+position);
-  loop over(List<Int>[256,264] as scratch:Int){try require(rejected(verify(p,change(code,site+position,scratch,record->target))),span,"startup context store redirected to scratch "+number(scratch));};
+  loop over(List<Int>[256,264] as scratch:Int){try require(rejected(checked(p,change(code,site+position,scratch,record->target),mode)),span,"startup context store redirected to scratch "+number(scratch));};
  };
- loop over(List<Int>[4,8,16] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);try require(rejected(verify(p,change(code,site+position,record->value,record->target+1))),span,"startup table reference target");};
- loop over(List<Int>[26,32] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);loop over(List<Int>[256,264] as scratch:Int){try require(rejected(verify(p,change(code,site+position,scratch,record->target))),span,"startup signal buffer overlaps scratch");};};
- branch when{mode==2=>{let record:Record=try lookup<Record>(code->records,site+37);try require(rejected(verify(p,change(code,site+37,256,record->target))),span,"suite scratch overlap rejected");},else=>unit};
+ loop over(List<Int>[4,8,16] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);try require(rejected(checked(p,change(code,site+position,record->value,record->target+1),mode)),span,"startup table reference target");};
+ loop over(List<Int>[26,32] as position:Int){let record:Record=try lookup<Record>(code->records,site+position);loop over(List<Int>[256,264] as scratch:Int){try require(rejected(checked(p,change(code,site+position,scratch,record->target),mode)),span,"startup signal buffer overlaps scratch");};};
+ branch when{mode==2=>{let record:Record=try lookup<Record>(code->records,site+37);try require(rejected(checked(p,change(code,site+37,256,record->target),mode)),span,"suite scratch overlap rejected");},else=>unit};
  Result<Unit,Diagnostic>::Ok(unit)
 };
 // Check the emitted references against the actual registry before self-hosting.
@@ -107,7 +108,7 @@ use Mgnc\Data\{Diagnostic};use Mgnc\Machine\{Code,label,jump,fresh,raw};use Mgnc
         'WholeNativeData': r'''namespace Mgnc\WholeNativeData;
 use Mgnc\Data\{Paged};public type Layouts=product{descriptors:Paged<Int>;};public type Native=product{abiRevision:Int;globals:Paged<Int>;moduleCount:Int;layouts:Layouts;literals:Paged<Int>;};
 ''' + '\n'.join(line for line in (originals / 'WholeNativeData/data.mgn').read_text().splitlines() if line.startswith('public let ')),
-        'SuitePlan': r'''namespace Mgnc\SuitePlan;use Mgnc\Data\{Paged};public type Suite=product{entries:Paged<Int>;};''',
+        'SuitePlan': r'''namespace Mgnc\SuitePlan;use Mgnc\Data\{Paged};public type Suite=product{entries:Paged<Int>;};public type Mode=sum{Ordinary;Application;Testing(Suite);};''',
         'WholeChecks': r'''namespace Mgnc\WholeChecks;use Mgnc\Data\{Diagnostic,Span,problem};''' + checks,
     }
     pending = re.findall(r'use Mgnc\\(\w+)\\', GENERATOR)

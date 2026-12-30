@@ -16,6 +16,16 @@ Before 1.0.0, backward compatibility is not guaranteed. This policy does not
 establish binary/ABI compatibility or stability of compiler internals. The
 independently versioned VS Code extension retains its own compatibility table.
 
+## Local sources in 2.1.0
+
+Existing manifests preserve their namespace mapping and test selection,
+including application files under `src/Deps/`. Adding the optional
+[`dependencies` table](README.md#local-source-dependencies-in-210) opts the
+whole project into the new layout. Older compilers reject that table.
+To return to an older toolchain, restore the previous project tree and
+manifest together. Rebuild tools and the compiler as one distribution.
+Internal worker and test records are version-specific.
+
 ## Replacing a language feature
 
 When a replacement for an existing feature is introduced in a major series:

@@ -107,10 +107,10 @@ def payload_identity(root, *, bootstrap_seed=False, rc_seed=False, expected_buil
             manifest["identity"] != ident or sha(canonical(inputs)) != build or
             ident["components"] != dict.fromkeys(COMPONENTS, build)):
         raise ValueError("Native build identity mismatch")
-    if ident["version"] in ("2.0.0", "2.0.1") and (bootstrap_seed or rc_seed or inputs["mode"] != "release"
+    if ident["version"] in ("2.0.0", "2.0.1", "2.1.0") and (bootstrap_seed or rc_seed or inputs["mode"] != "release"
             or inputs["baseVersion"] != ident["version"] or inputs["dirty"] is not False):
         raise ValueError("Invalid release identity")
-    if ident["version"] in ("2.0.0", "2.0.1"):
+    if ident["version"] in ("2.0.0", "2.0.1", "2.1.0"):
         for name in ("LICENSE", "NOTICES.txt", "ASMJIT-LICENSE.txt"):
             if not (root / name).read_bytes().strip():
                 raise ValueError("Empty formal release notice: " + name)

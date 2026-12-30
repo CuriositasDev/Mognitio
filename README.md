@@ -135,20 +135,20 @@ Or run an example straight from a compiler checkout:
 - **Platform:** Linux amd64. Debian packages and offline bundles support
   Ubuntu 24.04 and 26.04 on amd64. See
   [host requirements](#requirements-and-commands) for their dependencies.
-- **Current release:** [2.0.0](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.0),
+- **Current release:** [2.0.1](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.1),
   with arbitrary-precision ordinary integers, editor profile 1, and
   read-only project tools via `mgn mcp <manifest>`. See the
   [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
   before moving a project from 1.x, and the
-  [2.0.0 build guide](https://github.com/CuriositasDev/Mognitio/blob/v2.0.0/packaging/README.md#build-200) to reproduce the toolchain.
-- **In development:** [2.0.1](packaging/README.md#build-201) reuses a bounded
-  workspace for integer arithmetic in each runtime context.
-- **Previous release:** 1.9.0, with signed 64-bit ordinary integers. Its
-  [verification record](verification/v1.9.0-release.md) remains available.
+  [2.0.1 build guide](https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/packaging/README.md#build-201) to reproduce the toolchain.
+- **In development:** [2.1.0](packaging/README.md#build-210) adds
+  [local source dependencies](#local-source-dependencies-in-210) with explicit
+  namespace roots and per-file content checks.
+- **Previous release:** [2.0.0](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.0).
 - **Compatibility:** backward source compatibility is guaranteed within
   each major version series from 1.0.0 onward; see the
   [compatibility policy](COMPATIBILITY.md).
-- **Out of scope for now:** package registries, external dependencies, and
+- **Out of scope for now:** package registries, transitive dependencies, and
   separate compilation.
 
 ## Where to go next
@@ -170,8 +170,8 @@ Or run an example straight from a compiler checkout:
 
 **Checking the claims**
 
-- [Current release](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.0):
-  published 2.0.0 release and distribution artifacts.
+- [Current release](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.1):
+  published 2.0.1 release and distribution artifacts.
 - [Previous release verification](verification/v1.9.0-release.md): native
   package qualification and distribution for 1.9.0.
 - [1.8 verification record](verification/v1.8.0-release.md): the historical
@@ -277,7 +277,7 @@ an uncertain rename outcome is reported explicitly.
 
 ## A project
 
-`mognitio.toml` uses TOML 1.0.0 and requires exactly these two string settings:
+`mognitio.toml` uses TOML 1.0.0 and requires these two project settings:
 
 ```toml
 [project]
@@ -410,8 +410,72 @@ version series. Replaced language features remain usable alongside their replace
 for the rest of that series; support for the old forms ends at the next major release.
 See the [compatibility policy](COMPATIBILITY.md) for the scope and migration rules.
 Before 1.0.0, backward compatibility was not guaranteed. The old Unit main,
-single-source CLI, and `bin/mognitio` command are removed. Package registries, external
+single-source CLI, and `bin/mognitio` command are removed. Package registries, transitive
 dependencies, and separate compilation are outside this version's scope.
+
+## Local source dependencies in 2.1.0
+
+The native 2.1.0 toolchain accepts libraries copied into the project. For
+example, place these two lines in `src/Deps/stamp/value.mgn` using UTF-8,
+LF endings and a final LF.
+
+```mgn
+namespace Stamp;
+public let revision: Int = 1;
+```
+
+Use this `mognitio.toml`.
+
+```toml
+[project]
+name = "app"
+root_namespace = "App"
+
+[dependencies.stamp]
+version = "1.0.0"
+root_namespace = "Stamp"
+
+[dependencies.stamp.files]
+"value.mgn" = "140d474bdc8498e04646f8d0f1c399c8fb9534a6e19b3a40d11f3f0b472d3afb"
+```
+
+Then use the declaration in `src/app.mgn`.
+
+```mgn
+namespace App;
+use Stamp\{revision};
+let main: Function(List<String>): Int = function(args: List<String>): Int { revision };
+@test let pinned: Function(): Unit = function(): Unit { assert revision == 1; };
+```
+
+`mgn test mognitio.toml` runs one test. The program returns 1. The repository
+bootstrap command `./bin/mgn` still uses the older reference compiler.
+
+- With no `dependencies` table, all of `src/`, including `Deps/`, belongs to
+  the application. With the table, every `.mgn` under `src/Deps/` must belong
+  to a declared ID. Each ID is a non-keyword matching `[a-z][a-z0-9_]*`.
+- Declare a nonempty file table for each ID. Keys are exact paths below
+  `src/Deps/<id>/`. Use forward slashes, namespace identifiers for directories
+  and a filename ending in `.mgn`. Compare decoded keys without Unicode
+  normalization. Links, duplicate physical inputs, missing and extra files
+  are rejected.
+- Roots must be distinct, outside `Std`, and cannot contain each other.
+  A file's parent directories extend its owner's namespace. A library can
+  import public declarations from its own files and from the standard library.
+  The application can import any directly declared library.
+- The version has three decimal components with no leading zeros. For an
+  update, check the new contents and record their lowercase SHA-256 values
+  (for example, with `sha256sum src/Deps/stamp/value.mgn`). Commit the manifest
+  and sources together. Restore both to roll back. A matching hash identifies
+  the exact bytes, including comments and line endings. It says nothing about
+  authorship. No network, registry or nested manifest is consulted.
+- All inputs are checked, including unused libraries. Only reachable modules
+  initialize. Only application tests are collected. A public library test
+  can be called explicitly. A failure reports the selected test, the stage
+  and the originating source location when available.
+- Save the manifest and dependency sources together. Editor buffers are
+  checked against the pins too. MCP queries operate on saved files and
+  validate input consistency before checking a requested snapshot or path.
 
 ## Test
 

@@ -7,9 +7,8 @@ use Mgnc\Syntax\{Parent};
 use Mgnc\TypeData\{Structure,Type,Member,Argument,ValueTerm};
 use Mgnc\SemanticClassification\{prepare,classifyPrepared,BindingIndex};
 use Mgnc\DiagnosticTypes\{display};
-use Mgnc\WorkerWire\{record};
+use Mgnc\WorkerWire\{record,fileTable};
 use Mgnc\InputData\{ProjectInput};
-use Mgnc\Manifest\{Manifest,parse};
 use Mgnc\Source\{Lexeme};
 use Mgnc\TokenStorage\{getToken};
 use Mgnc\Forest\{SyntaxForest};
@@ -31,12 +30,12 @@ let declared:Function(String,Span,String,String,String):Bool=function(path:Strin
 let reference:Function(State,String,Span,Int):Result<Bool,Diagnostic>=function(state:State,path:String,span:Span,id:Int):Result<Bool,Diagnostic>{
  let target:Declaration=try lookup<Declaration>(state->types->headers->declarations,id);
  let module:Module=try lookup<Module>(state->types->headers->modules,target->file);
- Result<Bool,Diagnostic>::Ok(branch when{module->standard=>true,else=>record(List<String>["R",path,number(span->start),number(span->end),module->source->displayPath,number(target->span->start)])})
+ Result<Bool,Diagnostic>::Ok(branch when{module->standard=>true,else=>record(List<String>["R",path,number(span->start),number(span->end),number(target->file),number(target->span->start)])})
 };
 // Read resolved type names from the same syntax and declaration scope used by
 // the checker. No textual name matching is used to resolve runtime bindings.
 let syntax:Function(State,Int,Parent,SyntaxForest,Int):Result<Bool,Diagnostic>=function(state:State,file:Int,owner:Parent,tree:SyntaxForest,root:Int):Result<Bool,Diagnostic>{
- let module:Module=try lookup<Module>(state->types->headers->modules,file);let path:String=module->source->displayPath;
+ let module:Module=try lookup<Module>(state->types->headers->modules,file);let path:String=number(file);
  var pending:Paged<Int>=push<Int>(empty<Int>(),root);var seen:Map=create();var i:Int=0;
  loop while(i<pending->count){
   let id:Int=try lookup<Int>(pending,i);i=i+1;branch when{(try get(seen,id))>=0=>{continue;},else=>unit};seen=try put(seen,id,1);
@@ -89,14 +88,14 @@ let syntax:Function(State,Int,Parent,SyntaxForest,Int):Result<Bool,Diagnostic>=f
  };Result<Bool,Diagnostic>::Ok(true)
 };
 public let project:Function(ProjectInput):Bool=function(input:ProjectInput):Bool{
- branch on parse(input->manifestText){Result<Manifest,Diagnostic>::Ok(manifest:Manifest)=>record(List<String>["P",manifest->name,manifest->root]),Result<Manifest,Diagnostic>::Err(error:Diagnostic)=>false}
+ record(List<String>["P",input->name,input->rootNamespace])
 };
 public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Result<Bool,Diagnostic>{
- branch when{!project(state->types->headers->input)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ branch when{!project(state->types->headers->input)||!fileTable(state->types->headers->input)=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
  var parameters:Map=create();loop over(state->functions->pages->append(state->functions->tail) as page:List<FunctionInfo>){loop over(page as fn:FunctionInfo){loop over(fn->parameters as id:Int){parameters=try put(parameters,id,1);};};};
  var file:Int=0;
  loop over(state->types->headers->modules->pages->append(state->types->headers->modules->tail) as page:List<Module>){loop over(page as module:Module){
-  let current:Int=file;file=file+1;branch when{module->standard=>{continue;},else=>unit};let path:String=module->source->displayPath;
+  let current:Int=file;file=file+1;branch when{module->standard=>{continue;},else=>unit};let path:String=number(current);
   var tokenId:Int=0;loop while(tokenId<module->tree->source->tokens->count){
    let token:Lexeme=try getToken(module->tree->source->tokens,tokenId);tokenId=tokenId+1;
    branch when{token->end<=token->start=>{continue;},else=>unit};
@@ -144,16 +143,16 @@ public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Re
  var symbolId:Int=0;loop over(state->symbols->pages->append(state->symbols->tail) as page:List<Symbol>){loop over(page as sym:Symbol){
   let id:Int=symbolId;symbolId=symbolId+1;let module:Module=try lookup<Module>(state->types->headers->modules,sym->file);branch when{module->standard=>{continue;},else=>unit};
   branch on sym->declaration{Parent::Some(decl:Int)=>{continue;},Parent::None=>unit};
-  branch when{!declared(module->source->displayPath,sym->span,branch when{(try get(parameters,id))>=0=>"parameter",sym->mutable=>"var",else=>"let"},sym->name,try display(state->types,sym->valueType,sym->span))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+  branch when{!declared(number(sym->file),sym->span,branch when{(try get(parameters,id))>=0=>"parameter",sym->mutable=>"var",else=>"let"},sym->name,try display(state->types,sym->valueType,sym->span))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
  };};
  loop over(state->nodes->pages->append(state->nodes->tail) as page:List<Node>){loop over(page as node:Node){
-  let module:Module=try lookup<Module>(state->types->headers->modules,node->file);branch when{module->standard=>{continue;},else=>unit};let path:String=module->source->displayPath;
+  let module:Module=try lookup<Module>(state->types->headers->modules,node->file);branch when{module->standard=>{continue;},else=>unit};let path:String=number(node->file);
   branch when{node->rule==ruleName=>{branch on node->binding{Parent::Some(id:Int)=>{
    let sym:Symbol=try lookup<Symbol>(state->symbols,id);let target:Module=try lookup<Module>(state->types->headers->modules,sym->file);
    branch on sym->declaration{Parent::Some(declId:Int)=>{
     branch when{!(try reference(state,path,node->span,declId))=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
    },Parent::None=>{
-   branch when{!target->standard&&!record(List<String>["R",path,number(node->span->start),number(node->span->end),target->source->displayPath,number(sym->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   branch when{!target->standard&&!record(List<String>["R",path,number(node->span->start),number(node->span->end),number(sym->file),number(sym->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
    }};
   },Parent::None=>unit};},else=>unit};
   branch when{node->labels->length()>0&&node->mapping->length()>0&&(node->operation=="field"||node->operation=="field-call"||node->operation=="dispatch"||node->operation=="product"||node->operation=="variant"||node->operation=="on")=>{
@@ -170,7 +169,7 @@ public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Re
         let callee:String=branch on member->value{Parent::Some(fieldId:Int)=>try display(state->types,fieldId,label->span),Parent::None=>""};
         branch when{!record(List<String>["V",path,number(node->extent->start),number(label->span->end),callee])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
        },else=>unit};
-       branch when{!target->standard&&!record(List<String>["R",path,number(label->span->start),number(label->span->end),target->source->displayPath,number(member->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+       branch when{!target->standard&&!record(List<String>["R",path,number(label->span->start),number(label->span->end),number(owner->file),number(member->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
       },Result<Member,IndexError>::Err(error:IndexError)=>unit};labelIndex=labelIndex+1;
      };
     },Parent::None=>unit};
@@ -181,7 +180,7 @@ public let emit:Function(State):Result<Bool,Diagnostic>=function(state:State):Re
     branch on term->parameter{Parent::Some(ordinal:Int)=>{
      let decl:Declaration=try lookup<Declaration>(state->types->headers->declarations,term->owner);let target:Module=try lookup<Module>(state->types->headers->modules,decl->file);
      branch on decl->parameters->at(ordinal){Result<Parameter,IndexError>::Ok(param:Parameter)=>{
-      branch when{!target->standard&&!record(List<String>["R",path,number(node->span->start),number(node->span->end),target->source->displayPath,number(param->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+      branch when{!target->standard&&!record(List<String>["R",path,number(node->span->start),number(node->span->end),number(decl->file),number(param->span->start)])=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
      },Result<Parameter,IndexError>::Err(error:IndexError)=>unit};
     },Parent::None=>unit};
    },Argument::Type(typeId:Int)=>unit};};

@@ -1,5 +1,6 @@
 """Read one pinned project and project native, generation-local semantic records."""
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import os
@@ -33,70 +34,157 @@ class Snapshot:
     digest: str
     files: dict
     stamps: dict
+    directories: dict
 
 
-def capture(root_fd, build):
-    """Open each entry relative to its already-open parent, never to a supplied path."""
-    deadline = time.monotonic() + 5
-    files, stamps, seen = {}, {}, set()
+def capture(root_fd, build, *, previous=None, deadline=None):
+    """Inventory the pinned tree before reading any source through its parents."""
+    end = time.monotonic() + 5
+    if deadline is not None:
+        end = min(end, deadline)
+    files, stamps, directories, seen = {}, {}, {}, set()
     entries = total = 0
 
     def check_limit(condition=False):
-        if condition or time.monotonic() > deadline:
+        if condition or time.monotonic() >= end:
             raise ToolError("limit_exceeded")
 
-    def unchanged(fd, before):
-        if stamp(os.fstat(fd)) != stamp(before):
+    def changed(condition):
+        if condition:
             raise ToolError("snapshot_changed")
 
-    def read(parent, leaf, path, before):
+    def inspect(parent, name, *, inode=None, known=False):
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            changed(known or inode is not None)
+            raise
+        changed(inode is not None and info.st_ino != inode)
+        return info
+
+    def directory_entries(fd):
+        # Record names and directory entry identities before any child stat.
+        result = {}
+        with os.scandir(fd) as children:
+            for child in children:
+                check_limit(len(result) >= 65536)
+                child.name.encode("utf-8", "strict")
+                changed(child.name in result)
+                result[child.name] = child.inode()
+        return result
+
+    def verify_node(before, after):
+        changed((before.st_dev, before.st_ino, stat.S_IFMT(before.st_mode)) !=
+                (after.st_dev, after.st_ino, stat.S_IFMT(after.st_mode)))
+        if not stat.S_ISDIR(before.st_mode):
+            changed(stamp(before) != stamp(after))
+
+    @contextmanager
+    def opened(parent, name, before):
+        flags = READ | (os.O_DIRECTORY if stat.S_ISDIR(before.st_mode) else 0)
+        try:
+            fd = os.open(name, flags, dir_fd=parent)
+            try:
+                verify_node(before, os.fstat(fd))
+                yield fd
+                verify_node(before, os.fstat(fd))
+                verify_node(before, inspect(parent, name, known=True))
+            finally:
+                os.close(fd)
+        except OSError:
+            # An access failure alone is not evidence of an edit.
+            verify_node(before, inspect(parent, name, known=True))
+            raise
+
+    def record(path, info):
         nonlocal total
-        if not stat.S_ISREG(before.st_mode) or (before.st_dev, before.st_ino) in seen:
+        if previous is not None:
+            changed(previous.stamps.get(path) != stamp(info))
+        identity = info.st_dev, info.st_ino
+        if not stat.S_ISREG(info.st_mode) or identity in seen:
             raise ToolError("project_invalid")
-        seen.add((before.st_dev, before.st_ino))
-        check_limit(before.st_size > SOURCE_BYTES)
+        seen.add(identity)
+        check_limit(info.st_size > SOURCE_BYTES)
         if path != MANIFEST:
-            total += before.st_size
-            check_limit(len(files) > SOURCE_COUNT or total > PROJECT_BYTES)
-        with os.fdopen(os.open(leaf, READ, dir_fd=parent), "rb") as stream:
-            unchanged(stream.fileno(), before)
-            data = stream.read(before.st_size + 1)
-            unchanged(stream.fileno(), before)
-        if len(data) != before.st_size:
-            raise ToolError("snapshot_changed")
-        files[path] = data
-        stamps[path] = stamp(before)
+            total += info.st_size
+            check_limit(len(stamps) > SOURCE_COUNT or total > PROJECT_BYTES)
+        stamps[path] = stamp(info)
 
-    def walk(parent, leaf, path, before, depth):
+    @contextmanager
+    def check_directory(fd, before, names):
+        # A timestamp alone is not evidence of a different set of inputs.
+        # Do not mask a known change with a time limit during re-enumeration.
+        check = True
+        try:
+            yield
+        except ToolError as error:
+            check = error.code == "project_invalid"
+            raise
+        finally:
+            if check and stamp(os.fstat(fd)) != stamp(before):
+                changed(directory_entries(fd) != names)
+
+    def inventory(parent, leaf, path, before, depth):
         nonlocal entries
         check_limit(depth > 64)
+        identity = before.st_dev, before.st_ino
+        if previous is not None and path in previous.directories:
+            changed(previous.directories[path] != identity)
         if not stat.S_ISDIR(before.st_mode):
+            changed(previous is not None)
             raise ToolError("project_invalid")
-        fd = os.open(leaf, READ | os.O_DIRECTORY, dir_fd=parent)
-        try:
-            unchanged(fd, before)
-            with os.scandir(fd) as children:
-                for child in children:
-                    entries += 1
-                    check_limit(entries > 65536)
-                    name = child.name
-                    name.encode("utf-8", "strict")
+        directories[path] = identity
+        with opened(parent, leaf, before) as fd:
+            names = directory_entries(fd)
+            entries += len(names)
+            check_limit(entries > 65536)
+            selected = {}
+            with check_directory(fd, before, names):
+                for name, inode in names.items():
+                    check_limit()
                     current = path + "/" + name
-                    info = child.stat(follow_symlinks=False)
+                    info = inspect(fd, name, inode=inode)
+                    if previous is not None and not stat.S_ISREG(info.st_mode) and current in previous.stamps:
+                        raise ToolError("snapshot_changed")
                     if stat.S_ISDIR(info.st_mode):
-                        walk(fd, name, current, info, depth + 1)
+                        children = inventory(fd, name, current, info, depth + 1)
+                        selected[name] = info, children
                     elif not stat.S_ISREG(info.st_mode):
+                        # A successful earlier inventory could not contain a link or special file.
+                        changed(previous is not None)
                         raise ToolError("project_invalid")
                     elif name.endswith(".mgn"):
-                        read(fd, name, current, info)
-            unchanged(fd, before)
-        finally:
-            os.close(fd)
+                        record(current, info)
+                        selected[name] = info, None
+            return names, selected
+
+    def read(parent, leaf, path, before, directory=None):
+        check_limit()
+        with opened(parent, leaf, before) as fd:
+            if directory is None:
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    data = stream.read(before.st_size + 1)
+                changed(len(data) != before.st_size)
+                files[path] = data
+                return
+            names, selected = directory
+            with check_directory(fd, before, names):
+                for name, (info, children) in selected.items():
+                    read(fd, name, path + "/" + name, info, children)
 
     try:
-        read(root_fd, MANIFEST, MANIFEST, os.stat(MANIFEST, dir_fd=root_fd, follow_symlinks=False))
-        walk(root_fd, "src", "src", os.stat("src", dir_fd=root_fd, follow_symlinks=False), 0)
-    except (OSError, UnicodeError) as error:
+        manifest = inspect(root_fd, MANIFEST, known=previous is not None)
+        record(MANIFEST, manifest)
+        source = inspect(root_fd, "src", known=previous is not None)
+        tree = inventory(root_fd, "src", "src", source, 0)
+        if previous is not None:
+            changed(previous.stamps.keys() != stamps.keys())
+        read(root_fd, MANIFEST, MANIFEST, manifest)
+        read(root_fd, "src", "src", source, tree)
+    except UnicodeError as error:
+        changed(previous is not None)
+        raise ToolError("project_invalid") from error
+    except OSError as error:
         raise ToolError("project_invalid") from error
     digest = hashlib.sha256()
     for part in (build.encode(), files[MANIFEST]):
@@ -107,7 +195,7 @@ def capture(root_fd, build):
             digest.update(len(part).to_bytes(8, "big"))
             digest.update(part)
     check_limit()
-    return Snapshot(digest.hexdigest(), files, stamps)
+    return Snapshot(digest.hexdigest(), files, stamps, directories)
 
 
 def byte_position(data, position):
@@ -262,15 +350,9 @@ def symbols(records, files, name, args, point):
     return {"references": [index[span] for span in spans]}
 
 
-def analyze(compiler, build, name, args, snapshot):
+def analyze(compiler, build, name, args, snapshot, *, deadline):
     files = snapshot.files
-    if "snapshot" in args and args["snapshot"] != snapshot.digest:
-        raise ToolError("snapshot_changed")
     point = None
-    if "path" in args:
-        if args["path"] not in files or args["path"] == MANIFEST:
-            raise ToolError("out_of_scope")
-        point = byte_position(files[args["path"]], args["position"])
     profile = {"diagnostic.list": "analysis", "project.inspect": "inspect"}.get(name, "index")
     with tempfile.TemporaryDirectory(prefix="mgn-query-") as directory:
         root = Path(directory)
@@ -283,20 +365,40 @@ def analyze(compiler, build, name, args, snapshot):
                 handle.write(data)
             dest.chmod(0o400)
             names[str(dest)] = path
-        reply = request(compiler, build, profile, generation="1", path=root / MANIFEST, timeout=10)
+
+        def compile_snapshot(operation):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ToolError("limit_exceeded")
+            reply = request(compiler, build, operation, generation="1", path=root / MANIFEST, timeout=remaining)
+            if reply.status == "diagnostic":
+                if reply.fields[0] == "3":
+                    raise ToolError("analysis_failed")
+                if operation == "inspect" or reply.fields[0] == "2" or reply.fields[1] == MANIFEST:
+                    raise ToolError("project_invalid")
+            if operation == "inspect":
+                if reply.status != "analysis" or reply.fields[0] != "checked":
+                    raise ToolError("analysis_incomplete")
+                if len(reply.fields) != 4 or reply.fields[1] != "P":
+                    raise WorkerError("Missing validated project")
+            return reply
+
+        if "path" in args:
+            # Validate this exact copy before comparing the caller's snapshot
+            # or looking up a path. Static errors are handled by the index.
+            compile_snapshot("inspect")
+            if "snapshot" in args and args["snapshot"] != snapshot.digest:
+                raise ToolError("snapshot_changed")
+            if args["path"] not in files or args["path"] == MANIFEST:
+                raise ToolError("out_of_scope")
+            point = byte_position(files[args["path"]], args["position"])
+        reply = compile_snapshot(profile)
     fields = reply.fields
-    if reply.status == "diagnostic":
-        if fields[0] == "2" or fields[1] == MANIFEST:
-            raise ToolError("project_invalid")
-        if fields[0] == "3":
-            raise ToolError("analysis_failed")
     if name == "diagnostic.list":
         return diagnostics(reply, names, files)
     if reply.status != "analysis" or fields[0] != "checked":
         raise ToolError("analysis_incomplete")
     if name == "project.inspect":
-        if len(fields) != 4 or fields[1] != "P":
-            raise WorkerError("Missing validated project")
         data = {"name": fields[2], "rootNamespace": fields[3], "files": sorted(files.keys() - {MANIFEST})}
     else:
         records = semantic_records(fields, files)
@@ -308,18 +410,16 @@ def analyze(compiler, build, name, args, snapshot):
 
 
 def query(root_fd, compiler, build, name, arguments):
-    snapshot = capture(root_fd, build)
+    deadline = time.monotonic() + 10
+    snapshot = capture(root_fd, build, deadline=deadline)
     try:
-        data, complete, truncated = analyze(compiler, build, name, arguments, snapshot)
+        data, complete, truncated = analyze(compiler, build, name, arguments, snapshot, deadline=deadline)
     except (TimeoutError, MemoryError, WorkerLimit) as error:
         raise ToolError("limit_exceeded") from error
     except WorkerError as error:
         raise ToolError("analysis_failed") from error
     finally:
-        try:
-            current = capture(root_fd, build)
-        except ToolError as error:
-            raise ToolError("snapshot_changed") from error
-        if current.digest != snapshot.digest or current.stamps != snapshot.stamps:
+        current = capture(root_fd, build, previous=snapshot, deadline=deadline)
+        if current.digest != snapshot.digest:
             raise ToolError("snapshot_changed")
     return {"snapshot": snapshot.digest, "complete": complete, "truncated": truncated, "data": data}

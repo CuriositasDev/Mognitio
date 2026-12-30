@@ -18,7 +18,11 @@ def path_from_uri(uri):
     parsed = urlsplit(uri)
     if parsed.scheme != "file" or parsed.netloc not in ("", "localhost") or parsed.query or parsed.fragment:
         raise InputError("Only local file URIs are supported")
-    path = unquote(parsed.path, encoding="utf-8", errors="strict")
+    try:
+        path = unquote(parsed.path, encoding="utf-8", errors="strict")
+        path.encode("utf-8", "strict")
+    except UnicodeError as error:
+        raise InputError("Invalid UTF-8 file URI") from error
     if "\0" in path or not os.path.isabs(path):
         raise InputError("Invalid file URI")
     return os.path.normpath(path)
@@ -82,7 +86,8 @@ def discover(root, documents):
     base = Path(root)
     manifest = base / "mognitio.toml"
     try:
-        if not stat.S_ISREG(manifest.lstat().st_mode):
+        manifest_info = manifest.lstat()
+        if not stat.S_ISREG(manifest_info.st_mode):
             raise InputError("Expected a regular mognitio.toml")
     except FileNotFoundError:
         source_root = base / "src"
@@ -90,13 +95,14 @@ def discover(root, documents):
                                 if Path(path_from_uri(uri)).is_relative_to(source_root)})
     except OSError as error:
         raise InputError("Cannot inspect workspace mognitio.toml") from error
-    sources, ids = {}, set()
+    sources, ids = {}, {(manifest_info.st_dev, manifest_info.st_ino)}
+    pending = []
     deadline = time.monotonic() + 5
     entries = 0
     total = 0
 
     def walk(path, depth):
-        nonlocal entries, total
+        nonlocal entries
         entries += 1
         if entries > 65536 or depth > 64 or time.monotonic() >= deadline:
             raise InputError("Directory exploration budget exceeded")
@@ -107,38 +113,45 @@ def discover(root, documents):
             children = []
             with os.scandir(path) as iterator:
                 for entry in iterator:
+                    try:
+                        entry.name.encode("utf-8", "strict")
+                    except UnicodeError as error:
+                        parent = path.relative_to(base).as_posix()
+                        raise InputError("Invalid UTF-8 entry name below " + parent) from error
                     children.append(entry.name)
                     if entries + len(children) > 65536 or time.monotonic() >= deadline:
                         raise InputError("Directory exploration budget exceeded")
             for name in sorted(children):
                 walk(path / name, depth + 1)
-        elif path.suffix == ".mgn":
+        elif depth == 0:
+            raise InputError("Expected a src directory")
+        elif path.name.endswith(".mgn"):
             info = regular_input(path)
             identity = (info.st_dev, info.st_ino)
             if identity in ids:
                 raise InputError("Duplicate physical input")
             ids.add(identity)
+            pending.append(path)
+            if len(pending) > SOURCE_COUNT:
+                raise InputError("Project source count exceeded")
+
+    try:
+        walk(base / "src", 0)
+        for path in pending:
             uri = uri_from_path(path)
             doc = documents.get(uri)
             if doc is not None:
                 if doc["text"] is None:
                     raise InputError("Open document is unavailable")
-                text = doc["text"]
+                text = valid_text(doc["text"])
             else:
                 text = disk_text(path)
             total += len(text.encode("utf-8"))
             if total > PROJECT_BYTES:
                 raise InputError("Project source bytes exceeded")
             sources[path.relative_to(base).as_posix()] = text
-            if len(sources) > SOURCE_COUNT:
-                raise InputError("Project source count exceeded")
-
-    try:
-        walk(base / "src", 0)
-    except OSError as error:
+    except (OSError, UnicodeError) as error:
         raise InputError("Cannot discover project inputs") from error
-    if sum(len(text.encode("utf-8")) for text in sources.values()) > PROJECT_BYTES:
-        raise InputError("Project source bytes exceeded")
     return {"root": root, "manifest": disk_text(manifest), "sources": sources}
 
 def position_steps(text, offsets):

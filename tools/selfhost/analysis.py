@@ -1,6 +1,8 @@
 """Materialize one captured LSP generation and project native compiler records."""
+from collections import Counter
 import json
 from pathlib import Path, PurePosixPath
+import subprocess
 import sys
 import time
 
@@ -51,7 +53,21 @@ def source_offsets(texts, path, first, last):
     return start, end
 
 
-def project(reply, names, texts, result, *, profile="analysis", syntax_name=None):
+def check_deadline(deadline):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("Syntax recovery deadline exceeded")
+
+
+def project(reply, names, texts, result, *, profile="analysis", syntax_name=None, deadline=None):
+    rows = result["diagnostics"]
+    # Only retained rows need an index. Once a limit is reached, duplicates
+    # can still add related locations and do not count as omissions.
+    existing = () if profile == "syntax" else rows
+    seen = {(r["path"], r["phase"], r["message"], r["start"], r["end"]): r for r in existing}
+    counts = Counter(r["path"] for r in existing)
+    notes_seen = {(id(r), n["path"], n["message"], n["start"], n["end"])
+                  for r in existing for n in r.get("related", ())}
+
     def source(name):
         name = names.get(name, name)
         if name not in texts:
@@ -65,23 +81,32 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
         start, end = source_offsets(texts, path, first, last)
         if known == "0":
             start = end = None
-        item = dict(path=path, phase=phase, message=message, start=start, end=end)
-        rows = result["diagnostics"]
-        for row in rows:
-            if all(row.get(k) == v for k, v in item.items()):
-                return row
-        if len(rows) < 2001:
-            rows.append(item)
-        if len(result["diagnostics"]) >= 200:
+        key = path, phase, message, start, end
+        if key in seen:
+            return seen[key]
+        # MCP sorts and applies its own limits, using one overflow row.
+        if profile == "diagnostics":
+            if len(rows) >= 2001:
+                return {}
+        elif len(rows) >= 2000 or counts[path] >= 200:
             result["truncated"] = True
+            return {}
+        item = dict(path=path, phase=phase, message=message, start=start, end=end)
+        rows.append(item)
+        seen[key] = item
+        counts[path] += 1
         return item
 
     def related(row, path, message, first, last):
         start, end = source_offsets(texts, path, first, last)
-        note = dict(path=path, message=message, start=start, end=end)
-        notes = row.setdefault("related", [])
-        if note not in notes:
-            notes.append(note)
+        # An omitted diagnostic still owns its N records. Validate them without
+        # retaining them or attaching them to a different diagnostic.
+        if not row:
+            return
+        key = id(row), path, message, start, end
+        if key not in notes_seen:
+            notes_seen.add(key)
+            row.setdefault("related", []).append(dict(path=path, message=message, start=start, end=end))
 
     if reply.status == "diagnostic":
         if profile == "syntax-batch":
@@ -119,6 +144,7 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
     row = None
     diagnostic_count = 0
     while i < len(fields):
+        check_deadline(deadline)
         kind = fields[i]
         if kind == "D" and i + 7 <= len(fields) and state != "checked":
             number, phase, message, known, first, last = fields[i+1:i+7]
@@ -135,10 +161,10 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
             number, first, last, role, modifiers = fields[i+1:i+6]
             path = file_reference(table, number)
             start, end = source_offsets(texts, path, first, last)
-            rows = result["tokens"][path]
-            if start == end or rows and start < rows[-1][1]:
+            tokens = result["tokens"][path]
+            if start == end or tokens and start < tokens[-1][1]:
                 raise WorkerError("Overlapping or empty native token")
-            rows.append([start, end, decimal(role, 10), decimal(modifiers, 7)])
+            tokens.append([start, end, decimal(role, 10), decimal(modifiers, 7)])
             i += 6
         else:
             raise WorkerError("Incomplete or unexpected native analysis record")
@@ -146,21 +172,39 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
         raise WorkerError("Missing primary native diagnostic")
 
 
-def analyze(compiler, build, generation, directory, snapshot):
-    deadline = time.monotonic() + 10
+def analyze(compiler, build, generation, directory, snapshot, *, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + 10
+    recovery_deadline = deadline - RECOVERY_RESERVE
     sources = snapshot["sources"]
     names = {}
     texts = {name:text.encode("utf-8", "strict") for name, text in sources.items()}
     result = {"tokens": {name:[] for name in sources}, "diagnostics": [], "complete": True}
     def query(profile, path, batch=None):
-        remaining = deadline - time.monotonic()
-        if batch is not None:
-            remaining -= RECOVERY_RESERVE
+        limit = deadline if batch is None else recovery_deadline
+        remaining = limit - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Analysis generation deadline exceeded")
         answer = request(compiler, build, profile, generation=str(generation), path=path, timeout=remaining)
-        project(answer, batch if batch is not None else names, texts, result,
-                profile=profile, syntax_name=names.get(path))
+        if batch is None:
+            project(answer, names, texts, result, profile=profile, syntax_name=names.get(path))
+        else:
+            # Publish a batch only after the complete reply passes validation.
+            # A timeout midway through a token or diagnostic stream cannot
+            # invalidate the original error or leak partially projected rows.
+            check_deadline(limit)
+            tokens = {name: [] for name in batch.values()}
+            diagnostics = [row.copy() for row in result["diagnostics"]]
+            for row in diagnostics:
+                if "related" in row:
+                    row["related"] = row["related"][:]
+            staged = dict(result, tokens=tokens, diagnostics=diagnostics)
+            project(answer, batch, texts, staged, profile=profile, deadline=limit)
+            check_deadline(limit)
+            result["tokens"].update(tokens)
+            result["diagnostics"] = diagnostics
+            if staged.get("truncated"):
+                result["truncated"] = True
         return answer
 
     if snapshot.get("root") is not None:
@@ -179,21 +223,21 @@ def analyze(compiler, build, generation, directory, snapshot):
             opened = set(snapshot.get("open", ()))
             groups = ([name for name in sources if name in opened],
                       [name for name in sources if name not in opened])
-            for group, members in enumerate(groups):
-                for start in range(0, len(members), SYNTAX_BATCH):
-                    batch_root = directory / f"syntax-{group}-{start}"
-                    aliases = {}
-                    for index, member in enumerate(members[start:start + SYNTAX_BATCH]):
-                        alias = f"{index:03d}.mgn"
-                        snapshot_file(batch_root, alias, sources[member])
-                        aliases[alias] = member
-                    try:
+            remaining = len(sources)
+            try:
+                for group, members in enumerate(groups):
+                    for start in range(0, len(members), SYNTAX_BATCH):
+                        batch_root = directory / f"syntax-{group}-{start}"
+                        aliases = {}
+                        for index, member in enumerate(members[start:start + SYNTAX_BATCH]):
+                            check_deadline(recovery_deadline)
+                            alias = f"{index:03d}.mgn"
+                            snapshot_file(batch_root, alias, sources[member])
+                            aliases[alias] = member
                         query("syntax-batch", batch_root, aliases)
-                    except TimeoutError:
-                        # Keep the input diagnostic and fully validated batches.
-                        # Never substitute the previous generation's tokens.
-                        result["truncated"] = True
-                        return result
+                        remaining -= len(aliases)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                result.update(complete=False, timed_out=True, unanalyzed=remaining)
     else:
         for index, (uri, text) in enumerate(sources.items()):
             path = snapshot_file(directory, f"source-{index}.mgn", text)
@@ -203,5 +247,6 @@ def analyze(compiler, build, generation, directory, snapshot):
 
 
 if __name__ == "__main__":
-    result = analyze(sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4]), json.load(sys.stdin.buffer))
+    result = analyze(sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4]), json.load(sys.stdin.buffer),
+                     deadline=float(sys.argv[5]) if len(sys.argv) > 5 else None)
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")

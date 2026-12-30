@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,9 +14,10 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools/lsp"))
 import snapshot
 from server import Server
+from projection import diagnostics_steps
 from tools.selfhost import mcp_query, mcp_server
 from tools.selfhost import analysis
-from tools.selfhost.analysis import snapshot_file
+from tools.selfhost.analysis import snapshot_file, source_offsets
 from tools.selfhost.client import Reply
 
 
@@ -52,10 +54,101 @@ class SourceNames(unittest.TestCase):
         self.assertEqual([name for name, _ in calls], ["analysis", "syntax-batch", "syntax-batch"])
         self.assertGreater(calls[0][1], calls[1][1])
         self.assertGreaterEqual(calls[1][1], calls[2][1])
-        self.assertTrue(result["truncated"])
+        self.assertTrue(result["timed_out"])
+        self.assertFalse(result.get("truncated"))
         self.assertFalse(result["complete"])
         self.assertEqual(result["diagnostics"][0]["path"], "mognitio.toml")
         self.assertEqual(result["tokens"], {"src/z.mgn": [[0, 6, 1, 0]], "src/main.mgn": []})
+
+    @staticmethod
+    def project_messages(current, result):
+        steps = diagnostics_steps(current, result)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                return done.value
+
+    def test_recovery_timeouts_keep_only_completed_batches(self):
+        names = ["src/open.mgn", "src/closed.mgn", "src/last.mgn"]
+        current = {"root": str(self.root), "manifest": "bad", "open": names[:1],
+                   "sources": {path: "x" for path in names}}
+        for mode in ("timeout", "wait", "conversion"):
+            now = 0
+            calls = 0
+
+            def request(compiler, build, profile, **kwargs):
+                nonlocal calls
+                calls += 1
+                if profile == "analysis":
+                    return Reply("diagnostic", ("2", str(kwargs["path"]), "manifest", "hash mismatch",
+                                                "1", "0", "1", "1", "1", "", "", ""))
+                fields = ("syntax", "F", "0", "000.mgn", "T", "0", "0", "1", "1", "0")
+                if calls == 2:
+                    return Reply("analysis", fields)
+                if mode == "timeout":
+                    raise TimeoutError()
+                if mode == "wait":
+                    raise subprocess.TimeoutExpired("compiler", 1)
+                return Reply("analysis", fields + ("D", "0", "parse", "partial", "1", "0", "1") * 512)
+
+            def offsets(*args):
+                nonlocal now
+                if calls == 3:
+                    now = 10
+                return source_offsets(*args)
+
+            with self.subTest(mode=mode), patch.object(analysis, "request", request), \
+                    patch.object(analysis, "source_offsets", offsets), patch.object(analysis, "SYNTAX_BATCH", 1), \
+                    patch.object(analysis.time, "monotonic", lambda: now):
+                result = analysis.analyze("compiler", "build", 1, self.root / mode, current)
+                self.assertTrue(result["timed_out"])
+                self.assertEqual(result["unanalyzed"], 2)
+                self.assertFalse(result.get("truncated"))
+                self.assertEqual(calls, 3)
+                self.assertEqual(result["tokens"], {names[0]: [[0, 1, 1, 0]], names[1]: [], names[2]: []})
+                grouped, warnings = self.project_messages(current, result)
+                self.assertEqual(list(grouped), [(self.root / "mognitio.toml").as_uri()])
+                self.assertEqual(len(warnings), 1)
+                self.assertIn("time budget", warnings[0])
+                self.assertIn("2", warnings[0])
+
+    def test_recovery_diagnostic_limits(self):
+        # The original manifest error also consumes one project slot.
+        for counts, emitted, truncated in (
+                ([2] * 128, 257, False), ([200], 201, False), ([201, 201], 401, True),
+                ([200] * 9 + [199], 2000, False), ([200] * 10, 2000, True), ([200] * 128, 2000, True)):
+            sources = {f"src/{i:03d}.mgn": "x" * n for i, n in enumerate(counts)}
+            current = {"root": str(self.root), "manifest": "bad", "sources": sources}
+            fields = ["syntax"]
+            for i in range(len(counts)):
+                fields.extend(("F", str(i), f"{i:03d}.mgn"))
+            for i, limit in enumerate(counts):
+                fields.extend(("T", str(i), "0", "1", "1", "0"))
+                for j in range(limit):
+                    fields.extend(("D", str(i), "parse", "bad", "1", str(j), str(j + 1)))
+                # A duplicate at the exact limit can carry new related information.
+                fields.extend(("D", str(i), "parse", "bad", "1", "0", "1"))
+                fields.extend(("N", str(i), "earlier", "0", "1") * 2)
+
+            def request(compiler, build, profile, **kwargs):
+                if profile == "analysis":
+                    return Reply("diagnostic", ("2", str(kwargs["path"]), "manifest", "hash mismatch",
+                                                "1", "0", "1", "1", "1", "", "", ""))
+                return Reply("analysis", tuple(fields))
+
+            with self.subTest(files=len(counts), last=counts[-1]), patch.object(analysis, "request", request):
+                result = analysis.analyze("compiler", "build", 1, self.root / f"{len(counts)}-{counts[-1]}", current)
+                grouped, warnings = self.project_messages(current, result)
+                self.assertFalse(result.get("timed_out"))
+                self.assertEqual(sum(map(len, grouped.values())), emitted)
+                self.assertTrue(all(len(rows) <= 200 for rows in grouped.values()))
+                self.assertEqual(len(result["diagnostics"][1]["related"]), 1)
+                self.assertEqual(result["diagnostics"][0]["message"], "hash mismatch")
+                self.assertTrue(all(result["tokens"].values()))
+                self.assertEqual(len(warnings), int(truncated))
+                if truncated:
+                    self.assertIn("Diagnostic limit reached", warnings[0])
 
     def test_extension_only_and_distinct_backslash_paths(self):
         values = {"src/.mgn": "namespace Dot;", "src/a\\b.mgn": "namespace Literal;",

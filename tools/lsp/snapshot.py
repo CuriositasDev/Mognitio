@@ -96,6 +96,7 @@ def discover(root, documents):
     except OSError as error:
         raise InputError("Cannot inspect workspace mognitio.toml") from error
     sources, ids = {}, {(manifest_info.st_dev, manifest_info.st_ino)}
+    opened = []
     pending = []
     deadline = time.monotonic() + 5
     entries = 0
@@ -149,10 +150,13 @@ def discover(root, documents):
             total += len(text.encode("utf-8"))
             if total > PROJECT_BYTES:
                 raise InputError("Project source bytes exceeded")
-            sources[path.relative_to(base).as_posix()] = text
+            name = path.relative_to(base).as_posix()
+            sources[name] = text
+            if doc is not None:
+                opened.append(name)
     except (OSError, UnicodeError) as error:
         raise InputError("Cannot discover project inputs") from error
-    return {"root": root, "manifest": disk_text(manifest), "sources": sources}
+    return {"root": root, "manifest": disk_text(manifest), "sources": sources, "open": opened}
 
 def position_steps(text, offsets):
     """Visit requested UTF-8 boundaries once, yielding at most every 4096 scalars."""

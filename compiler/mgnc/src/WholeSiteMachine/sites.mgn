@@ -30,14 +30,47 @@ let site:Function(Suite,Int,Int,Int,Origin,Span):Result<Unit,Diagnostic>=functio
  let actual:Site=try lookup<Site>(suite->sites,index);try require(actual->label==label&&actual->kindMask==kindMask&&actual->origin->file==origin->file&&actual->origin->node==origin->node&&equalSpan(actual->origin->span,origin->span)&&equalSpan(actual->displaySpan,display)&&(try get(suite->byLabel,label))==index,origin->span,"test failure site metadata");Result<Unit,Diagnostic>::Ok(unit)
 };
 let startupSites:Function(Native,Code,Map,Suite,Span):Result<Unit,Diagnostic>=function(plan:Native,code:Code,labels:Map,suite:Suite,span:Span):Result<Unit,Diagnostic>{
- let limit:Int=try get(labels,131);var index:Int=1;var writes:Int=0;
+ let limit:Int=try get(labels,131);let base:Int=272+(plan->globals->count+plan->moduleCount)*8;
+ var index:Int=1;var writes:Int=0;var nextStandard:Int= -1;
  loop while(index<limit){
   let record:Record=try lookup<Record>(code->records,index);
+  // A standard Function uses nine records, from allocation size through
+  // publication in its global cell. No allocation may escape the reservation.
+  branch when{record->kind==2&&record->target==10=>{
+   try require(writes==2&&index==nextStandard+2&&same(record->bytes,List<Int>[232]),span,"startup standard allocation outside reservation");
+   nextStandard=nextStandard+9;
+  },else=>unit};
   branch when{try positionStore(plan,record)=>{
-   branch when{writes==0=>{
-    let source:Record=try lookup<Record>(code->records,index-1);
-    try require(source->kind==3&&source->value==24&&same(source->bytes,List<Int>[72,139,132,36]),span,"startup position transfer");
-   },else=>{try pair(plan,code,index-1,branch when{writes==1=>-2,else=>-1},span);}};
+   branch when{
+    writes==0=>{
+     let source:Record=try lookup<Record>(code->records,index-1);
+     try require(source->kind==3&&source->value==24&&same(source->bytes,List<Int>[72,139,132,36]),span,"startup position transfer");
+    },
+    writes==1=>{
+     // The entry bitmap and root-frame installation immediately precede -2.
+     let bitmap:Record=try lookup<Record>(code->records,index-5);
+     let root:Record=try lookup<Record>(code->records,index-2);
+     try require(bitmap->kind==5&&bitmap->target==131&&root->kind==3&&root->value==0&&same(root->bytes,List<Int>[73,137,135]),span,"startup position reservation");
+     try pair(plan,code,index-1,-2,span);nextStandard=index+1;
+    },
+    else=>{
+     try pair(plan,code,index-1,-1,span);
+     branch when{
+      writes==2=>{try require(index-1==nextStandard,span,"startup standard position clear");},
+      writes<suite->entries->count+3=>{
+       let stage:Record=try lookup<Record>(code->records,index+1);
+       let store:Record=try lookup<Record>(code->records,index+2);
+       try require(stage->kind==4&&stage->value==2&&same(stage->bytes,List<Int>[72,184])&&store->kind==3&&store->value==base+16&&same(store->bytes,List<Int>[73,137,135]),span,"startup body position clear");
+      },
+      else=>{
+       let done:Record=try lookup<Record>(code->records,index-2);
+       let event:Record=try lookup<Record>(code->records,index+1);
+       let tag:Record=try lookup<Record>(code->records,index+2);
+       try require(done->kind==1&&event->kind==3&&event->value==40&&same(event->bytes,List<Int>[72,129,236])&&tag->kind==4&&tag->value==1414416205+5*4294967296+3*281474976710656&&same(tag->bytes,List<Int>[72,184]),span,"startup success position clear");
+      }
+     };
+    }
+   };
    writes=writes+1;
   },else=>unit};index=index+1;
  };

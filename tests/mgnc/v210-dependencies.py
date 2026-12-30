@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -56,6 +57,46 @@ class Dependencies(unittest.TestCase):
         if status in (0, 19) and not details:
             self.assertEqual(p.stderr, b"")
         return p
+
+    def test_contract_sites(self):
+        # Exercise the same packaging and dispatch operations in both modes.
+        fixtures = runpy.run_path(str(Path(__file__).with_name("v170-contract-native.py")))["fixtures"]
+        self.config.write_text(PROJECT.replace("Demo", "App"))
+        for name, (sources, status) in fixtures().items():
+            with self.subTest(name=name):
+                for relative, text in sources.items():
+                    target = self.root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text)
+                with self.app.open("a") as app:
+                    app.write("\n@test let verifyContract:Function():Unit=function():Unit{"
+                              f"assert main(List<String>[])=={status};" + "};\n")
+                self.invoke("run", status)
+                self.assertIn(b"tests: total=1 passed=1", self.invoke("test", 0).stdout)
+                for relative in sources:
+                    (self.root / relative).unlink()
+
+    def test_mixed_keys(self):
+        self.config.write_text('"project".name="app"\nproject.root_namespace="Demo"\n')
+        self.invoke()
+        self.library("namespace Lib;\npublic let n:Int=1;\n")
+        self.config.write_text(self.config.read_text().replace("dependencies.", "'dependencies'."))
+        self.invoke()
+
+    def test_duplicate_public_location(self):
+        self.library("namespace Lib;\npublic let x:Int=1;\npublic let x:Int=2;\n")
+        self.invoke("run", 1, "src/Deps/lib/value.mgn:3:12", "src/Deps/lib/value.mgn:2:12",
+                    "Previous declaration")
+        self.library("namespace Lib;\nlet x:Int=1;\npublic let x:Int=2;\n")
+        p = self.invoke("run", 1, "duplicate declaration name")
+        self.assertNotIn(b"Previous declaration", p.stderr)
+
+    def test_root_ownership(self):
+        dep = pin("project", "Demo", {"value.mgn": b""})
+        for config, owners in ((PROJECT + dep, "dependency project and application"),
+                               (dep + PROJECT, "application and dependency project")):
+            self.config.write_text(config)
+            self.invoke("run", 2, owners, "earlier root namespace")
 
     def test_legacy_layout(self):
         (self.lib / "mognitio.toml").write_text("invalid")

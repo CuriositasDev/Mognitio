@@ -18,6 +18,9 @@ use Mgnc\WholeNativeStartup\{entryStack,acquireContext,contextBytes};
 use Mgnc\SuiteStartup\{emit as testing};
 use Mgnc\SuitePlan\{Suite,Mode};
 use Mgnc\WholeContextCheck\{verifyMode};
+use Mgnc\SiteProbe\{startupSites};
+use Mgnc\IntMap\{Map,create,put};
+use Mgnc\SuiteStartup\{startupProbe};
 use Mgnc\WholeInteger\{emit as integers};
 use Mgnc\WholeHelpers\{Helper,registry,contains};
 use Mgnc\WholeChecks\{require};
@@ -64,7 +67,19 @@ let integerEdges:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagn
  try require(entries==11&&internal,span,"integer entries and internal failure edge");
  Result<Unit,Diagnostic>::Ok(unit)
 };
+// Move complete pairs without changing the order, count or value of the writes.
+let startupOrder:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
+ let native:Native=plan(1,0,4);let suite:Suite=Suite{entries:table(1)};
+ loop over(List<Int>[0,1,2,3,4] as mutation:Int){
+  let code:Code=flush(try startupProbe(Code{records:empty<Record>(),nextLabel:256,pending:List<Int>[]},native,suite,mutation));
+  let labels:Map=try put(create(),131,code->records->count-1);
+  let result:Result<Unit,Diagnostic>=startupSites(native,code,labels,suite,span);
+  branch when{mutation==0=>{try result;},else=>{try require(rejected(result),span,"misplaced startup position pair "+number(mutation));}};
+ };
+ Result<Unit,Diagnostic>::Ok(unit)
+};
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
+ try startupOrder();
  try integerEdges();
  loop over(List<Int>[0,1,2] as mode:Int){let boundary:Int=branch when{mode==2=>474,else=>478};loop over(List<Int>[boundary-1,boundary,boundary+1] as count:Int){
   let expected:Int=branch when{count<=boundary=>4096,else=>8192};let extra:Int=branch when{mode==2=>32,else=>0};
@@ -74,7 +89,7 @@ let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
  try require((try contextBytes(268435421,1,0))==2147483648&&(try contextBytes(0,268435418,32))==2147483648,span,"last signed displacement");
  try require(badSize(268435422,0,0)&&badSize(0,268435423,0)&&badSize(0,268435419,32)&&badSize(-1,0,0)&&badSize(0,-1,0)&&badSize(0,0,8)&&badSize(0,0,-8),span,"invalid context extent");
  try exercise(268435421,1,0);try exercise(0,268435418,2);
- discard writeStdout("V201_CONTEXT_OK startup=29 modes=3 page-boundaries=18 mutants=1025 extent=9\n");Result<Unit,Diagnostic>::Ok(unit)
+ discard writeStdout("V201_CONTEXT_OK startup=29 site-mutants=4 modes=3 page-boundaries=18 mutants=1025 extent=9\n");Result<Unit,Diagnostic>::Ok(unit)
 };
 let main:Function(List<String>):Int=function(args:List<String>):Int{branch on test(){Result<Unit,Diagnostic>::Ok(value:Unit)=>0,Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{discard writeStdout(error->message+"\n");1}}};
 '''
@@ -98,6 +113,14 @@ def main():
     suite = suite[suite.index('public let emit:'):suite.index(' code=immediate(code,0,0);code=push(code,0);')]
     checks = (originals / 'WholeChecks/checks.mgn').read_text()
     checks = checks[checks.index('public let require:'):checks.index('public let integers:')]
+    sites = (originals / 'WholeSiteMachine/sites.mgn').read_text()
+    site_checks = (sites[sites.index('let same:'):sites.index('public let bounds:')] +
+                   sites[sites.index('let startupSites:'):sites.index('public let verify:')])
+    # Exercise actual context acquisition, frame, standard allocation and event opcodes.
+    standard = next(line for line in native.splitlines() if 'code=jump(code,List<Int>[232],allocateLabel)' in line
+                    and 'code=symbol(code,2,number)' in line)
+    sample = suite.replace('let emit:', 'let startupProbe:').replace('Code,Native,Suite)', 'Code,Native,Suite,Int)').replace(
+        'suite:Suite)', 'suite:Suite,mutation:Int)')
     overrides = {
         'WholeNativeStartup': r'''namespace Mgnc\WholeNativeStartup;
 use Mgnc\Data\{Diagnostic,Span};use Mgnc\Machine\{Code,label,jump,raw};use Mgnc\WholeNativeData\{Native,abiRevisionLabel,descriptorTableLabel,staticTableLabel,globalRootsLabel};use Mgnc\WholeChecks\{require};use Mgnc\WholeX64\{mov,constant,immediate,store,load,symbol,address,alu};use Mgnc\WholeABI\{revision as runtimeRevision,contextSize,descriptorTable,descriptorCount,staticTable,staticCount,globalBase,globalCount,globalMask};
@@ -111,6 +134,34 @@ use Mgnc\Data\{Paged};public type Layouts=product{descriptors:Paged<Int>;};publi
         'SuitePlan': r'''namespace Mgnc\SuitePlan;use Mgnc\Data\{Paged};public type Suite=product{entries:Paged<Int>;};public type Mode=sum{Ordinary;Application;Testing(Suite);};''',
         'WholeChecks': r'''namespace Mgnc\WholeChecks;use Mgnc\Data\{Diagnostic,Span,problem};''' + checks,
     }
+    overrides['SiteProbe'] = r'''namespace Mgnc\SiteProbe;
+use Mgnc\Data\{Diagnostic,Span,lookup};use Mgnc\WholeChecks\{require};use Mgnc\Machine\{Code,Record};use Mgnc\IntMap\{Map,get};use Mgnc\Tables\{atList};use Mgnc\WholeNativeData\{Native};use Mgnc\SuitePlan\{Suite};
+''' + site_checks.replace('let startupSites:', 'public let startupSites:')
+    overrides['SuiteStartup'] = overrides['SuiteStartup'].replace(
+        'public let emit:', r'''use Mgnc\WholeFrame\{begin};use Mgnc\WholeFrameData\{Frame,Point};use Mgnc\Data\{empty};use Std\Numeric\{Bits};
+use Mgnc\WholeX64\{push};use Mgnc\WholeABI\{allocateLabel,globalBase};use Mgnc\SuiteMachine\{position};
+public let emit:''') + sample + r'''
+ code=immediate(code,0,0);code=push(code,0);
+ let frame:Frame=Frame{slots:3,outgoing:8,extent:160,entry:List<Bits<64>>[Bits<64>{1}],points:empty<Point>()};
+ code=try begin(code,frame,List<Int>[],List<Int>[],131);
+ let number:Int=73;let descriptor:Int=1;let globalId:Int=0;
+ branch when{mutation!=2=>{code=position(code,base,-2);},else=>unit};
+ branch when{mutation==1=>{code=position(code,base,-1);},else=>unit};
+ ''' + standard + r'''
+ branch when{mutation==2=>{code=position(code,base,-2);},else=>unit};
+ branch when{mutation!=1=>{code=position(code,base,-1);},else=>unit};
+ code=load(code,0,15,base);
+ branch when{mutation!=3=>{code=position(code,base,-1);},else=>unit};
+ code=immediate(code,0,2);code=store(code,15,base+16,0);
+ branch when{mutation==3=>{code=position(code,base,-1);},else=>unit};
+ code=event(code,base,2,0);
+ branch when{mutation==4=>{code=position(code,base,-1);},else=>unit};
+ code=label(code,code->nextLabel);code=fresh(code,1);
+ branch when{mutation!=4=>{code=position(code,base,-1);},else=>unit};
+ code=event(code,base,3,0);code=stop(code,0);code=label(code,131);
+ Result<Code,Diagnostic>::Ok(code)
+};
+'''
     pending = re.findall(r'use Mgnc\\(\w+)\\', GENERATOR)
     seen = set()
     while pending:

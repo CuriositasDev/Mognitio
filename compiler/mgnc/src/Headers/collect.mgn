@@ -1,6 +1,6 @@
 namespace Mgnc\Headers;
 use Mgnc\NameIndex\{Index,create as createIndex,insert,candidates};
-use Mgnc\Data\{Paged,empty,push,lookup,Diagnostic,problem};
+use Mgnc\Data\{Paged,empty,push,lookup,Diagnostic,Related,problem};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\SemanticData\{Headers,Module,Declaration,Parameter,Import,Introduction,Attribute,Evidence};
 use Mgnc\MetadataSyntax\{read as attributes,targets as attributeTargets};
@@ -44,7 +44,12 @@ public let scan:Function(ProjectInput,Paged<Module>,Paged<Declaration>,Paged<Int
   let body:Int=branch when{kind==7=>try item(fields,5),kind==6=>annotation,kind==3=>annotation,kind>=4=>try item(fields,5),else=>annotation};
   let declaration:Declaration=Declaration{file:previousModules->count,ordinal:owned->length(),kind:kind,name:name,exported:exported,node:id,annotation:annotation,body:body,parameters:generic,attributes:metadata,evidence:List<Evidence>[],span:try site(tree,nameNode)};
   loop over((try candidates(declaredNames,name)) as earlier:Int){let previous:Declaration=try lookup<Declaration>(declarations,earlier);
-   branch when{previous->name==name=>{return Result<Headers,Diagnostic>::Err(problem("semantic",declaration->span,"duplicate declaration name"));},else=>unit};};
+   branch when{previous->name==name=>{
+    branch when{exported&&previous->exported=>{
+     return Result<Headers,Diagnostic>::Err(Diagnostic{phase:"semantic",span:declaration->span,message:"duplicate declaration name",related:List<Related>[Related{path:source->displayPath,span:previous->span,message:"Previous declaration"}]});
+    },else=>unit};
+    return Result<Headers,Diagnostic>::Err(problem("semantic",declaration->span,"duplicate declaration name"));
+   },else=>unit};};
   names=push<Introduction>(names,Introduction{file:previousModules->count,name:name,declaration:declarations->count,imported:false,span:declaration->span});
   declaredNames=try insert(declaredNames,name,declarations->count);
   owned=owned->append(declarations->count);declarations=push<Declaration>(declarations,declaration);

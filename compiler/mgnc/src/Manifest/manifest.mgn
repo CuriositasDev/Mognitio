@@ -2,9 +2,8 @@ namespace Mgnc\Manifest;
 use Mgnc\Data\{Diagnostic,Span,Related,Paged,empty,push,lookup,problem};
 use Mgnc\Tables\{replaceItem};
 use Mgnc\IntMap\{Map,create,get,put};
-use Mgnc\Width\{scalarWidth};
 use Mgnc\TextUtil\{at,code,letter,digit,position,projectName,nameSpace,identifier,keyword,ends,starts,cut};
-use Mgnc\WholeUnicode\{fromCodePoint};
+use Mgnc\WholeUnicode\{fromCodePoint,number as scalarNumber};
 public type FilePin=product{path:String;digest:String;keySpan:Span;valueSpan:Span;};
 public type Dependency=product{id:String;root:String;version:String;files:List<FilePin>;filesSpan:Span;idSpan:Span;rootSpan:Span;versionSpan:Span;};
 public type Manifest=product{name:String;root:String;nameSpan:Span;rootSpan:Span;dependencies:List<Dependency>;dependenciesSpan:Span;};
@@ -108,16 +107,17 @@ type Node=product{parent:Int;name:String;kind:Int;sealed:Bool;keySpan:Span;table
 type Tree=product{nodes:Paged<Node>;slots:Map;};
 type Defined=product{tree:Tree;id:Int;};
 type ValueRead=product{tree:Tree;next:Int;};
-// A plain ASCII run immediately following a quote can only be string
-// content, comment text or an unexpected token. Never fold a delimiter,
-// escape, space or control. Escape digits always remain separate scalars.
+// Keep the dot immediately after a quote separate: it can start the next
+// dotted-key component. Once a run has started, internal dots are content.
+// Delimiters, escapes, spaces and controls always end the run.
 let source:Function(String):Source=function(text:String):Source{
  var chars:Paged<String>=empty<String>();var spans:Paged<Span>=empty<Span>();
  var offset:Int=0;var line:Int=1;var column:Int=1;var previous:String="";
- var quotedRun:Bool=false;var run:List<String>=List<String>[];
+ var quotedRun:Bool=false;var run:List<String>=List<String>[];var n:Int=0;
  loop over(text->scalars() as c:String){
-  branch when{quotedRun=>{
-   let n:Int=branch when{run->length()>0&&previous==c=>65,else=>code(c)};
+  // Share the scalar lookup with byte accounting, including long non-ASCII keys.
+  branch when{c!=previous=>{n=scalarNumber(c);},else=>unit};
+  branch when{quotedRun&&(c!="."||run->length()>0)=>{
    branch when{(n>=65&&n<=90)||(n>=97&&n<=122)||(n>=45&&n<=57)||n==95=>{
     run=run->append(c);previous=c;continue;
    },else=>unit};
@@ -126,7 +126,7 @@ let source:Function(String):Source=function(text:String):Source{
     offset=offset+run->length();column=column+run->length();run=List<String>[];
    },else=>unit};
   },else=>unit};
-  let width:Int=scalarWidth(c);
+  let width:Int=branch when{n<128=>1,n<2048=>2,n<65536=>3,else=>4};
   spans=push<Span>(spans,Span{start:offset,end:offset+width,line:line,column:column});
   chars=push<String>(chars,c);offset=offset+width;
   branch when{c=="\r"=>{line=line+1;column=1;},c=="\n"=>{branch when{previous!="\r"=>{line=line+1;},else=>unit};column=1;},else=>{column=column+1;}};
@@ -285,7 +285,7 @@ public let parse:Function(String):Result<Manifest,Diagnostic>=function(text:Stri
  var namespaces:Tree=Tree{slots:create(),nodes:push<Node>(empty<Node>(),Node{parent:-1,name:"",kind:0,sealed:false,keySpan:origin,tableSpan:origin,valueSpan:origin,value:"",children:empty<Int>(),next:-2})};
  var n:Int=1;loop while(n<tree->nodes->count){let value:Node=try lookup<Node>(tree->nodes,n);
   branch when{value->name=="root_namespace"=>{
-   let owner:Node=try lookup<Node>(tree->nodes,value->parent);let affiliation:String=branch when{owner->name=="project"=>"project",else=>owner->name};
+   let owner:Node=try lookup<Node>(tree->nodes,value->parent);let affiliation:String=branch when{value->parent==projectId=>"application",else=>"dependency "+owner->name};
    var segments:List<String>=List<String>[];var segment:String="";loop over(value->value->scalars() as c:String){branch when{c=="\\"=>{segments=segments->append(segment);segment="";},else=>{segment=segment+c;}};};segments=segments->append(segment);
    var parent:Int=0;var p:Int=0;loop over(segments as part:String){
     let ancestor:Node=try lookup<Node>(namespaces->nodes,parent);branch when{ancestor->kind==4=>{return Result<Manifest,Diagnostic>::Err(Diagnostic{phase:"manifest",span:value->valueSpan,message:"overlapping root namespaces: "+affiliation+" and "+ancestor->value,related:List<Related>[Related{path:"mognitio.toml",span:ancestor->valueSpan,message:"earlier root namespace"}]});},else=>unit};

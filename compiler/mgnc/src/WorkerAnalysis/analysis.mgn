@@ -69,9 +69,12 @@ public let analyze:Function(List<String>,ProjectInput):Int=function(fields:List<
  branch when{at(fields,3)=="inspect"=>{return branch when{send(header(fields,"analysis"))&&record(List<String>["checked"])&&project(input)=>0,else=>3};},else=>unit};
  let diagnostics:Bool=at(fields,3)=="diagnostics";
  let single:Bool=at(fields,3)=="syntax";
- branch when{single=>{
-  branch when{!send(header(fields,"analysis"))||!record(List<String>["syntax"])=>{return 3;},else=>unit};
-  loop over(input->sources as source:SourceUnit){branch when{!syntax(input,source,"0",true)=>{return 3;},else=>unit};};return 0;
+ branch when{single||at(fields,3)=="syntax-batch"=>{
+  branch when{!send(header(fields,"analysis"))||!record(List<String>["syntax"])||(!single&&!fileTable(input))=>{return 3;},else=>unit};
+  var ordinal:Int=0;
+  loop over(input->sources as source:SourceUnit){
+   branch when{!syntax(input,source,number(ordinal),true)=>{return 3;},else=>unit};ordinal=ordinal+1;
+  };return 0;
  },else=>unit};
  let state:State=branch on checkProfile(input,true){Result<State,InputError>::Ok(value:State)=>value,Result<State,InputError>::Err(error:InputError)=>{
   branch when{error->status!=1=>{return rejected(fields,error);},else=>unit};

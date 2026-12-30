@@ -7,6 +7,10 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.selfhost.client import WorkerError, decimal, request
 
+# Leave time in the generation budget to serialize and project the primary error.
+RECOVERY_RESERVE = 1.0
+SYNTAX_BATCH = 128
+
 
 def snapshot_file(root, name, text):
     path = PurePosixPath(name)
@@ -80,6 +84,8 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
             notes.append(note)
 
     if reply.status == "diagnostic":
+        if profile == "syntax-batch":
+            raise WorkerError("Cannot read captured syntax batch")
         status, path, phase, message, known, start, end, *_ = reply.fields
         if status == "3":
             raise WorkerError("Compiler analysis failed internally")
@@ -94,8 +100,8 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
         raise WorkerError("Expected a native analysis result")
     fields = reply.fields
     state = fields[0]
-    allowed = ("syntax",) if profile == "syntax" else ("checked", "partial")
-    if state not in allowed or profile not in ("syntax", "analysis", "diagnostics"):
+    allowed = ("syntax",) if profile in ("syntax", "syntax-batch") else ("checked", "partial")
+    if state not in allowed or profile not in ("syntax", "syntax-batch", "analysis", "diagnostics"):
         raise WorkerError("Unexpected native analysis profile")
     if profile == "diagnostics" and state == "checked":
         if len(fields) != 1:
@@ -105,6 +111,9 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
         if syntax_name is None:
             raise WorkerError("Missing syntax source identity")
         table, i = [source(syntax_name)], 1
+    elif profile == "syntax-batch":
+        aliases, i = file_table(fields, 1, names)
+        table = [source(alias) for alias in aliases]
     else:
         table, i = file_table(fields, 1, texts.keys() - {"mognitio.toml"})
     row = None
@@ -143,12 +152,15 @@ def analyze(compiler, build, generation, directory, snapshot):
     names = {}
     texts = {name:text.encode("utf-8", "strict") for name, text in sources.items()}
     result = {"tokens": {name:[] for name in sources}, "diagnostics": [], "complete": True}
-    def query(profile, path):
+    def query(profile, path, batch=None):
         remaining = deadline - time.monotonic()
+        if batch is not None:
+            remaining -= RECOVERY_RESERVE
         if remaining <= 0:
             raise TimeoutError("Analysis generation deadline exceeded")
         answer = request(compiler, build, profile, generation=str(generation), path=path, timeout=remaining)
-        project(answer, names, texts, result, profile=profile, syntax_name=names.get(path))
+        project(answer, batch if batch is not None else names, texts, result,
+                profile=profile, syntax_name=names.get(path))
         return answer
 
     if snapshot.get("root") is not None:
@@ -162,11 +174,26 @@ def analyze(compiler, build, generation, directory, snapshot):
             names[snapshot_file(directory, name, text)] = name
         answer = query("analysis", manifest)
         if answer.status == "diagnostic" and answer.fields[0] in ("1", "2"):
-            # The compiler rejected the project input before syntax recovery.
-            # All source paths still designate this generation's frozen bytes.
-            for path, name in names.items():
-                if name in sources:
-                    query("syntax", path)
+            # Recover lexical data from this generation only. Finish the open
+            # documents first so closed files cannot consume their time budget.
+            opened = set(snapshot.get("open", ()))
+            groups = ([name for name in sources if name in opened],
+                      [name for name in sources if name not in opened])
+            for group, members in enumerate(groups):
+                for start in range(0, len(members), SYNTAX_BATCH):
+                    batch_root = directory / f"syntax-{group}-{start}"
+                    aliases = {}
+                    for index, member in enumerate(members[start:start + SYNTAX_BATCH]):
+                        alias = f"{index:03d}.mgn"
+                        snapshot_file(batch_root, alias, sources[member])
+                        aliases[alias] = member
+                    try:
+                        query("syntax-batch", batch_root, aliases)
+                    except TimeoutError:
+                        # Keep the input diagnostic and fully validated batches.
+                        # Never substitute the previous generation's tokens.
+                        result["truncated"] = True
+                        return result
     else:
         for index, (uri, text) in enumerate(sources.items()):
             path = snapshot_file(directory, f"source-{index}.mgn", text)

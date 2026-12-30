@@ -81,7 +81,8 @@ public let selected:Function(Native):Result<Map,Diagnostic>=function(plan:Native
   branch when{binding->kind==4&&binding->name=="ordinal"&&initializer->targets->count==1&&(try matches(plan,binding))=>{
    let target:Target=try lookup<Target>(initializer->targets,0);
    let instance:Instance=try lookup<Instance>(plan->concrete->instances,target->instance);
-   branch when{target->node==initializer->body->root&&instance->body->captures->length()==0&&instance->body->parameters->length()==1=>{
+   // The closure captures the immutable pages table checked above.
+   branch when{target->node==initializer->body->root&&instance->body->parameters->length()==1=>{
     owners=try put(owners,target->instance,1);
    },else=>unit};
   },else=>unit};

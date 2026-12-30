@@ -46,4 +46,8 @@ def diagnostics_steps(snapshot, result):
         yield
     if truncated:
         messages.append("Diagnostic limit reached; analysis is incomplete")
+    if result.get("timed_out"):
+        count = result["unanalyzed"]
+        unit = "source" if count == 1 else "sources"
+        messages.append(f"Syntax recovery exceeded its time budget. Analysis is incomplete for {count} {unit}.")
     return grouped, messages

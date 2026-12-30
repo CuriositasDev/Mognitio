@@ -74,7 +74,24 @@ let startupOrder:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagn
   let code:Code=flush(try startupProbe(Code{records:empty<Record>(),nextLabel:256,pending:List<Int>[]},native,suite,mutation));
   let labels:Map=try put(create(),131,code->records->count-1);
   let result:Result<Unit,Diagnostic>=startupSites(native,code,labels,suite,span);
-  branch when{mutation==0=>{try result;},else=>{try require(rejected(result),span,"misplaced startup position pair "+number(mutation));}};
+  branch when{mutation==0=>{
+   try result;
+   // Corrupt each NO_SITE before context acquisition, preserving the other event.
+   var found:Int=0;var i:Int=1;
+   loop while(i<code->records->count){
+    let word:Record=try lookup<Record>(code->records,i);
+    let prior:Record=try lookup<Record>(code->records,i-1);
+    branch when{word->kind==3&&word->value==24&&prior->kind==4&&prior->value== -1=>{
+     try require(rejected(startupSites(native,change(code,i-1,0,0),labels,suite,span)),span,"stack position value "+number(found));
+     try require(rejected(startupSites(native,change(code,i,16,0),labels,suite,span)),span,"stack position destination "+number(found));
+     let tag:Int=branch when{found==0=>i+2,else=>i+4};
+     try require(rejected(startupSites(native,change(code,tag+12,16,0),labels,suite,span)),span,"stack position read "+number(found));
+     try require(rejected(startupSites(native,change(code,tag+13,24,0),labels,suite,span)),span,"stack event field "+number(found));
+     found=found+1;
+    },else=>unit};i=i+1;
+   };
+   try require(found==2,span,"ready and initialization stack sites");
+  },else=>{try require(rejected(result),span,"misplaced startup position pair "+number(mutation));}};
  };
  Result<Unit,Diagnostic>::Ok(unit)
 };
@@ -89,7 +106,7 @@ let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
  try require((try contextBytes(268435421,1,0))==2147483648&&(try contextBytes(0,268435418,32))==2147483648,span,"last signed displacement");
  try require(badSize(268435422,0,0)&&badSize(0,268435423,0)&&badSize(0,268435419,32)&&badSize(-1,0,0)&&badSize(0,-1,0)&&badSize(0,0,8)&&badSize(0,0,-8),span,"invalid context extent");
  try exercise(268435421,1,0);try exercise(0,268435418,2);
- discard writeStdout("V201_CONTEXT_OK startup=29 site-mutants=4 modes=3 page-boundaries=18 mutants=1025 extent=9\n");Result<Unit,Diagnostic>::Ok(unit)
+ discard writeStdout("V201_CONTEXT_OK startup=29 site-mutants=12 modes=3 page-boundaries=18 mutants=1025 extent=9\n");Result<Unit,Diagnostic>::Ok(unit)
 };
 let main:Function(List<String>):Int=function(args:List<String>):Int{branch on test(){Result<Unit,Diagnostic>::Ok(value:Unit)=>0,Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{discard writeStdout(error->message+"\n");1}}};
 '''
@@ -115,7 +132,7 @@ def main():
     checks = checks[checks.index('public let require:'):checks.index('public let integers:')]
     sites = (originals / 'WholeSiteMachine/sites.mgn').read_text()
     site_checks = (sites[sites.index('let same:'):sites.index('public let bounds:')] +
-                   sites[sites.index('let startupSites:'):sites.index('public let verify:')])
+                   sites[sites.index('let stackEvent:'):sites.index('public let verify:')])
     # Exercise actual context acquisition, frame, standard allocation and event opcodes.
     standard = next(line for line in native.splitlines() if 'code=jump(code,List<Int>[232],allocateLabel)' in line
                     and 'code=symbol(code,2,number)' in line)

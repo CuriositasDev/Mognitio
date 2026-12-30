@@ -57,17 +57,24 @@ def capture(root_fd, build, *, previous=None, deadline=None):
 
     active_path = MANIFEST
 
-    def inspect(parent, name, *, inode=None, known=False):
+    def inspect(parent, name, *, inode=None, known=False, unrelated=False):
         try:
             info = os.stat(name, dir_fd=parent, follow_symlinks=False)
         except (FileNotFoundError, NotADirectoryError):
+            if unrelated:
+                return None
             changed(known or inode is not None)
             raise
-        changed(inode is not None and info.st_ino != inode)
+        if unrelated:
+            # A regular sibling can disappear or be replaced with another
+            # regular file. A new directory can hide sources, even on inode reuse.
+            changed(not stat.S_ISREG(info.st_mode))
+        else:
+            changed(inode is not None and info.st_ino != inode)
         return info
 
     def directory_entries(fd, path, *, recheck=False):
-        # Record names and directory entry identities before any child stat.
+        # Preserve the observed type as well as the inode across the stat window.
         result = {}
         with os.scandir(fd) as children:
             for child in children:
@@ -78,7 +85,8 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                     changed(recheck or previous is not None)
                     raise ToolError("project_invalid", "An entry name is not strict UTF-8", path) from error
                 changed(child.name in result)
-                result[child.name] = child.inode()
+                unrelated = not child.name.endswith(".mgn") and child.is_file(follow_symlinks=False)
+                result[child.name] = child.inode(), unrelated
         return result
 
     def verify_node(before, after):
@@ -138,10 +146,11 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                         continue
                     # A changed directory can hide sources. For other siblings
                     # ignore only regular non-inputs, never links or devices.
-                    changed(name in selected or name.endswith(".mgn"))
+                    changed(name in selected or (name in names and not names[name][1]))
                     if name in current:
-                        info = inspect(fd, name, inode=current[name])
-                        changed(not stat.S_ISREG(info.st_mode))
+                        inode, unrelated = current[name]
+                        changed(not unrelated)
+                        inspect(fd, name, inode=inode, unrelated=unrelated)
 
     def inventory(parent, leaf, path, before, depth):
         nonlocal entries, active_path
@@ -160,11 +169,13 @@ def capture(root_fd, build, *, previous=None, deadline=None):
             check_limit(entries > 65536)
             selected = {}
             with check_directory(fd, path, before, names, selected):
-                for name, inode in names.items():
+                for name, (inode, unrelated) in names.items():
                     check_limit()
                     current = path + "/" + name
                     active_path = current
-                    info = inspect(fd, name, inode=inode)
+                    info = inspect(fd, name, inode=inode, unrelated=unrelated)
+                    if info is None:
+                        continue
                     if previous is not None and not stat.S_ISREG(info.st_mode) and current in previous.stamps:
                         raise ToolError("snapshot_changed")
                     if stat.S_ISDIR(info.st_mode):
@@ -294,7 +305,7 @@ def diagnostics(reply, names, files):
     if not rows and not result["complete"]:
         raise ToolError("analysis_failed")
     selected, counts = [], defaultdict(int)
-    # Count actual omissions per source, not the LSP projection's early warning.
+    # Apply the per-source limit after ordering the retained diagnostics.
     truncated = len(rows) > 2000
     for row in rows:
         path = row["path"]

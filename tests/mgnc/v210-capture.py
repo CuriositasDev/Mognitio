@@ -73,6 +73,42 @@ class Capture(unittest.TestCase):
                             self.source.write_bytes(self.snapshot.files["src/main.mgn"])
                         self.assertEqual(self.capture().digest, self.snapshot.digest)
 
+    def test_non_input_between_enumeration_and_stat(self):
+        old = os.stat
+        note = self.source.with_name("README.txt")
+        for mutation in ("remove", "replace", "link", "directory", "fifo"):
+            note.write_text("old")
+            changed = False
+
+            def change(name, *args, **kwargs):
+                nonlocal changed
+                if name == note.name and not changed:
+                    changed = True
+                    other = self.root / "other"
+                    if mutation == "replace":
+                        other.write_text("new")
+                        other.replace(note)
+                    else:
+                        note.unlink()
+                        if mutation == "link":
+                            note.symlink_to(self.source)
+                        elif mutation == "directory":
+                            note.mkdir()
+                        elif mutation == "fifo":
+                            os.mkfifo(note)
+                return old(name, *args, **kwargs)
+
+            with self.subTest(mutation=mutation), patch.object(os, "stat", change):
+                if mutation in ("remove", "replace"):
+                    self.assertEqual(self.capture(), self.snapshot)
+                else:
+                    self.check_error("snapshot_changed", self.capture)
+                self.assertTrue(changed)
+            if mutation == "directory":
+                note.rmdir()
+            else:
+                note.unlink(missing_ok=True)
+
     def test_only_input_changes_invalidate_reenumeration(self):
         old = os.fdopen
         note = self.source.with_name("README.txt")

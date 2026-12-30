@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import errno
 import os
 import signal
+import stat
 import resource
 import sys
 from pathlib import Path
@@ -137,7 +138,12 @@ def prepare_and_run(compiler, build, argv):
             if command == b"test":
                 project_root = os.path.dirname(inputs[0])
                 for source in inputs[1:]:
-                    with open(source, "rb") as handle:
+                    # Validate spans against this capture. The worker rechecks
+                    # membership, identity and contents before publication.
+                    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+                    with os.fdopen(os.open(source, flags), "rb") as handle:
+                        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                            raise OSError(errno.EINVAL, "Expected regular input", source)
                         suite_texts[os.path.relpath(source, project_root)] = handle.read()
             # Linux argv bytes belong to the generated program. Decode solely
             # for validation after the complete project passed static checking.

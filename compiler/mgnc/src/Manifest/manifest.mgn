@@ -3,7 +3,7 @@ use Mgnc\Data\{Diagnostic,Span,Related,Paged,empty,push,lookup,problem};
 use Mgnc\Tables\{replaceItem};
 use Mgnc\IntMap\{Map,create,get,put};
 use Mgnc\Width\{scalarWidth};
-use Mgnc\TextUtil\{at,code,letter,digit,position,projectName,nameSpace,identifier,keyword,ends,starts};
+use Mgnc\TextUtil\{at,code,letter,digit,position,projectName,nameSpace,identifier,keyword,ends,starts,cut};
 use Mgnc\WholeUnicode\{fromCodePoint};
 public type FilePin=product{path:String;digest:String;keySpan:Span;valueSpan:Span;};
 public type Dependency=product{id:String;root:String;version:String;files:List<FilePin>;filesSpan:Span;idSpan:Span;rootSpan:Span;versionSpan:Span;};
@@ -14,14 +14,9 @@ type KeyRead=product{parts:List<String>;starts:List<Int>;ends:List<Int>;next:Int
 let character:Function(Source,Int):String=function(source:Source,index:Int):String{
  branch when{index<0||index>=source->chars->count=>"",else=>branch on lookup<String>(source->chars,index){Result<String,Diagnostic>::Ok(c:String)=>c,Result<String,Diagnostic>::Err(error:Diagnostic)=>panic{"invalid manifest source index"}}}
 };
-// Position checkpoints bound each source-position lookup to one 64-scalar page.
 let site:Function(Source,Int):Result<Span,Diagnostic>=function(buffer:Source,index:Int):Result<Span,Diagnostic>{
  let checked:Int=branch when{index<0=>0,index>buffer->chars->count=>buffer->chars->count,else=>index};
- let checkpoint:Span=try lookup<Span>(buffer->spans,checked/64);var cursor:Int=checked/64*64;
- var offset:Int=checkpoint->start;var line:Int=checkpoint->line;var column:Int=checkpoint->column;var previous:String=character(buffer,cursor-1);
- loop while(cursor<checked){let c:String=character(buffer,cursor);offset=offset+scalarWidth(c);
-  branch when{c=="\r"=>{line=line+1;column=1;},c=="\n"=>{branch when{previous!="\r"=>{line=line+1;},else=>unit};column=1;},else=>{column=column+1;}};previous=c;cursor=cursor+1;
- };Result<Span,Diagnostic>::Ok(Span{start:offset,end:offset+branch when{checked<buffer->chars->count=>scalarWidth(character(buffer,checked)),else=>0},line:line,column:column})
+ lookup<Span>(buffer->spans,checked)
 };
 let bad:Function(Source,Int):Diagnostic=function(buffer:Source,index:Int):Diagnostic{
  let span:Span=branch on site(buffer,index){Result<Span,Diagnostic>::Ok(value:Span)=>value,Result<Span,Diagnostic>::Err(error:Diagnostic)=>panic{"invalid manifest position index"}};
@@ -113,11 +108,35 @@ type Node=product{parent:Int;name:String;kind:Int;sealed:Bool;keySpan:Span;table
 type Tree=product{nodes:Paged<Node>;slots:Map;};
 type Defined=product{tree:Tree;id:Int;};
 type ValueRead=product{tree:Tree;next:Int;};
+// A plain ASCII run immediately following a quote can only be string
+// content, comment text or an unexpected token. Never fold a delimiter,
+// escape, space or control. Escape digits always remain separate scalars.
 let source:Function(String):Source=function(text:String):Source{
- var chars:Paged<String>=empty<String>();var spans:Paged<Span>=empty<Span>();var offset:Int=0;var line:Int=1;var column:Int=1;var previous:String="";
- loop over(text->scalars() as c:String){let width:Int=branch when{c=="a"||c=="b"||c=="c"||c=="d"||c=="e"||c=="f"||c=="0"||c=="1"||c=="2"||c=="3"||c=="4"||c=="5"||c=="6"||c=="7"||c=="8"||c=="9"=>1,else=>scalarWidth(c)};branch when{chars->count%64==0=>{spans=push<Span>(spans,Span{start:offset,end:offset+width,line:line,column:column});},else=>unit};chars=push<String>(chars,c);offset=offset+width;
-  branch when{c=="\r"=>{line=line+1;column=1;},c=="\n"=>{branch when{previous!="\r"=>{line=line+1;},else=>unit};column=1;},else=>{column=column+1;}};previous=c;
- };branch when{chars->count%64==0=>{spans=push<Span>(spans,Span{start:offset,end:offset,line:line,column:column});},else=>unit};Source{chars:chars,spans:spans}
+ var chars:Paged<String>=empty<String>();var spans:Paged<Span>=empty<Span>();
+ var offset:Int=0;var line:Int=1;var column:Int=1;var previous:String="";
+ var quotedRun:Bool=false;var run:List<String>=List<String>[];
+ loop over(text->scalars() as c:String){
+  branch when{quotedRun=>{
+   let n:Int=branch when{run->length()>0&&previous==c=>65,else=>code(c)};
+   branch when{(n>=65&&n<=90)||(n>=97&&n<=122)||(n>=45&&n<=57)||n==95=>{
+    run=run->append(c);previous=c;continue;
+   },else=>unit};
+   branch when{run->length()>0=>{
+    chars=push<String>(chars,run->join(""));spans=push<Span>(spans,Span{start:offset,end:offset+1,line:line,column:column});
+    offset=offset+run->length();column=column+run->length();run=List<String>[];
+   },else=>unit};
+  },else=>unit};
+  let width:Int=scalarWidth(c);
+  spans=push<Span>(spans,Span{start:offset,end:offset+width,line:line,column:column});
+  chars=push<String>(chars,c);offset=offset+width;
+  branch when{c=="\r"=>{line=line+1;column=1;},c=="\n"=>{branch when{previous!="\r"=>{line=line+1;},else=>unit};column=1;},else=>{column=column+1;}};
+  previous=c;quotedRun=c=="\""||c=="'";
+ };
+ branch when{run->length()>0=>{
+  chars=push<String>(chars,run->join(""));spans=push<Span>(spans,Span{start:offset,end:offset+1,line:line,column:column});
+  offset=offset+run->length();column=column+run->length();
+ },else=>unit};
+ Source{chars:chars,spans:push<Span>(spans,Span{start:offset,end:offset,line:line,column:column})}
 };
 let range:Function(Source,Int,Int):Result<Span,Diagnostic>=function(spans:Source,first:Int,last:Int):Result<Span,Diagnostic>{
  let a:Span=try site(spans,first);let b:Span=try site(spans,last);Result<Span,Diagnostic>::Ok(Span{start:a->start,end:b->start,line:a->line,column:a->column})
@@ -126,7 +145,8 @@ let conflict:Function(Span,Span):Diagnostic=function(current:Span,previous:Span)
  Diagnostic{phase:"manifest",span:current,message:"duplicate or incompatible table definition",related:List<Related>[Related{path:"mognitio.toml",span:previous,message:"previous definition"}]}
 };
 let bucket:Function(Int,String):Int=function(parent:Int,name:String):Int{
- var hash:Int=(parent+1)%16777213;loop over(name->scalars() as c:String){hash=(hash*131+code(c)+2)%16777213;};hash
+ let tail:String=branch when{name->length()>32=>cut(name,name->length()-32,name->length()),else=>name};
+ var hash:Int=(parent+name->length()+1)%16777213;loop over(tail->scalars() as c:String){hash=(hash*131+code(c)+2)%16777213;};hash
 };
 let child:Function(Tree,Int,String):Result<Int,Diagnostic>=function(tree:Tree,parent:Int,name:String):Result<Int,Diagnostic>{
  var id:Int=try get(tree->slots,bucket(parent,name));loop while(id>=0){let node:Node=try lookup<Node>(tree->nodes,id);
@@ -246,8 +266,15 @@ public let parse:Function(String):Result<Manifest,Diagnostic>=function(text:Stri
    branch when{!projectName(dep->name)||keyword(dep->name)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",dep->keySpan,"invalid dependency identifier"));},else=>unit};
    try known(tree,id,List<String>["version","root_namespace","files"]);let version:Node=try stringField(tree,id,"version");let depRoot:Node=try stringField(tree,id,"root_namespace");let files:Node=try required(tree,id,"files");
    branch when{!versionValid(version->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",version->valueSpan,"invalid dependency version"));},!nameSpace(depRoot->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",depRoot->valueSpan,"invalid dependency root namespace"));},files->kind==4||files->children->count==0=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",files->tableSpan,"files must be a nonempty table"));},else=>unit};
-   var pins:List<FilePin>=List<FilePin>[];var f:Int=0;loop while(f<files->children->count){let file:Node=try lookup<Node>(tree->nodes,try lookup<Int>(files->children,f));
-    branch when{!pathValid(file->name)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",file->keySpan,"invalid dependency file path"));},file->kind!=4||!digestValid(file->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",file->valueSpan,"expected lowercase SHA-256 digest"));},else=>unit};
+   var directory:String="";var pins:List<FilePin>=List<FilePin>[];var f:Int=0;loop while(f<files->children->count){let file:Node=try lookup<Node>(tree->nodes,try lookup<Int>(files->children,f));
+    let shared:Bool=directory!=""&&starts(file->name,directory);
+    let path:String=branch when{shared=>cut(file->name,directory->length(),file->name->length()),else=>file->name};
+    branch when{!pathValid(path)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",file->keySpan,"invalid dependency file path"));},file->kind!=4||!digestValid(file->value)=>{return Result<Manifest,Diagnostic>::Err(problem("manifest",file->valueSpan,"expected lowercase SHA-256 digest"));},else=>unit};
+    branch when{!shared=>{
+     var last:Int=0;var cursor:Int=0;
+     loop over(path->scalars() as c:String){cursor=cursor+1;branch when{c=="/"=>{last=cursor;},else=>unit};};
+     directory=cut(path,0,last);
+    },else=>unit};
     pins=pins->append(FilePin{path:file->name,digest:file->value,keySpan:file->keySpan,valueSpan:file->valueSpan});f=f+1;
    };
    dependencies=dependencies->append(Dependency{id:dep->name,root:depRoot->value,version:version->value,files:pins,filesSpan:files->tableSpan,idSpan:dep->keySpan,rootSpan:depRoot->valueSpan,versionSpan:version->valueSpan});d=d+1;

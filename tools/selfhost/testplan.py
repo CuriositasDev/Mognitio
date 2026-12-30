@@ -1,5 +1,7 @@
 """Validate one suite's file identities, declaration order, and failure sites."""
+from bisect import bisect_right
 from pathlib import PurePosixPath
+import re
 import os
 
 from ..runner.suite import Case, Span
@@ -9,7 +11,7 @@ from .analysis import source_offsets
 OPERATION_MASK = sum(1 << kind for kind in (3, 4, 7, 8, 9, 10))
 
 
-def span(path, values, texts=None):
+def span(path, values, texts=None, lines=None):
     if not path or "\0" in path or PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
         raise WorkerError("Invalid source path in test plan")
     start, end, line, column = (decimal(value, 999999999) for value in values)
@@ -17,16 +19,13 @@ def span(path, values, texts=None):
         raise WorkerError("Invalid source span in test plan")
     if texts is not None:
         source_offsets(texts, path, values[0], values[1])
-        prefix = texts[path][:start].decode("utf-8", "strict")
-        actual_line, actual_column, previous_cr = 1, 1, False
-        for char in prefix:
-            if char == "\r":
-                actual_line, actual_column = actual_line + 1, 1
-            elif char == "\n":
-                actual_line, actual_column = actual_line + (not previous_cr), 1
-            else:
-                actual_column += 1
-            previous_cr = char == "\r"
+        if lines is None:
+            lines = {}
+        if path not in lines:
+            lines[path] = [0, *(match.end() for match in re.finditer(rb"\r\n?|\n", texts[path]))]
+        starts = lines[path]
+        actual_line = bisect_right(starts, start)
+        actual_column = 1 + len(texts[path][starts[actual_line - 1]:start].decode("utf-8", "strict"))
         if (line, column) != (actual_line, actual_column):
             raise WorkerError("Compiler source line and column disagree")
     return Span(path, line, column, start, end)
@@ -62,19 +61,20 @@ def cases_from(fields, inputs=(), texts=None):
         return files[index]
     first_case = 4 + 3 * file_count
     first_site = first_case + 8 * count
+    lines = {}
     sites, masks = [], []
     for i in range(first_site, len(fields), 6):
         mask = decimal(fields[i], 999999999)
         if mask not in (2, 4) and (not mask or mask & ~OPERATION_MASK):
             raise WorkerError("Invalid failure kind mask")
         masks.append(mask)
-        sites.append(span(source(fields[i + 1]), fields[i + 2:i + 6], texts))
+        sites.append(span(source(fields[i + 1]), fields[i + 2:i + 6], texts, lines))
     sites, masks = tuple(sites), tuple(masks)
     cases, previous = [], None
     for i in range(first_case, first_site, 8):
         ordinal, file_id, namespace, name = fields[i:i + 4]
         path = source(file_id)
-        declaration = span(path, fields[i + 4:i + 8], texts)
+        declaration = span(path, fields[i + 4:i + 8], texts, lines)
         order = (path.encode(), declaration.start)
         if ordinal != str(len(cases)) or not namespace or not name or (previous is not None and previous >= order):
             raise WorkerError("Invalid test identity or ordering")

@@ -54,8 +54,10 @@ public let selected:Function(Native,Body):Result<Bool,Diagnostic>=function(plan:
  branch when{binding->kind!=4||binding->name!="ordinal"=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
  let module:Module=try lookup<Module>(plan->concrete->types->headers->modules,binding->file);
  let tree:ForestNode=try getNode(module->tree->nodes,binding->body);
- let first:Lexeme=try getToken(module->tree->source->tokens,tree->start);
- let last:Lexeme=try getToken(module->tree->source->tokens,tree->end-1);
+ // Forest cursors count half tokens, even when no generic close splits.
+ branch when{tree->start%2!=0||tree->end%2!=0=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ let first:Lexeme=try getToken(module->tree->source->tokens,tree->start/2);
+ let last:Lexeme=try getToken(module->tree->source->tokens,tree->end/2-1);
  let expression:String=branch on module->source->text->slice(first->scalarStart,last->scalarEnd){
   Result<String,SliceError>::Ok(value:String)=>value,Result<String,SliceError>::Err(error:SliceError)=>""};
  branch when{expression!=pattern=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
@@ -63,7 +65,7 @@ public let selected:Function(Native,Body):Result<Bool,Diagnostic>=function(plan:
   let table:Declaration=try lookup<Declaration>(plan->concrete->types->headers->declarations,key);
   branch when{table->name=="pages"&&table->kind==4&&table->ordinal<binding->ordinal=>{
    let node:ForestNode=try getNode(module->tree->nodes,table->body);
-   branch when{node->end-node->start!=549=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   branch when{node->end-node->start!=549*2=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
    loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as instances:List<Instance>){loop over(instances as instance:Instance){
     branch on instance->body->declaration{Parent::None=>unit,Parent::Some(value:Int)=>{
      branch when{value==key=>{return complete(instance->body);},else=>unit};

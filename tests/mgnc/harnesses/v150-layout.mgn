@@ -2,6 +2,7 @@ namespace Mgnc;
 use Mgnc\Data\{Paged,Diagnostic,empty,push,lookup,number};
 use Mgnc\Syntax\{Parent,Program,Node as SyntaxNode,Declaration as NativeDeclaration};
 use Mgnc\Checked\{CheckedProgram,CheckedFunction,Value,Symbol as NativeSymbol};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\SemanticValues\{State,Node,Symbol,FunctionInfo,BodyState,Loop};
@@ -92,8 +93,8 @@ let malformed:Function(Projected,Int):Result<Projected,Diagnostic>=function(orig
  Result<Projected,Diagnostic>::Ok(Projected{program:CheckedProgram{syntax:Program{nodes:nodes,declarations:declarations,moduleName:program->syntax->moduleName,end:program->syntax->end},values:values,symbols:symbols,functions:functions},origins:origins,symbolOrigins:original->symbolOrigins,owners:original->owners,declarations:original->declarations})
 };
 let test:Function():Result<Int,Diagnostic>=function():Result<Int,Diagnostic>{
- let source:SourceUnit=SourceUnit{path:"probe.mgn",displayPath:"probe.mgn",relativePath:"probe.mgn",expectedNamespace:"",text:"namespace App;let helper:Function(Int):Int=function(value:Int):Int{value+1};let main:Function(List<String>):Int=function(args:List<String>):Int{var x:Int=0;loop while(x<args->length()){x=x+1;branch when{x==2=>{break;},else=>unit};};helper(x)};"};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Int,Diagnostic>::Err(error->diagnostic);}};
+ let source:SourceUnit=SourceUnit{owner:"",path:"probe.mgn",displayPath:"probe.mgn",relativePath:"probe.mgn",expectedNamespace:"",text:"namespace App;let helper:Function(Int):Int=function(value:Int):Int{value+1};let main:Function(List<String>):Int=function(args:List<String>):Int{var x:Int=0;loop while(x<args->length()){x=x+1;branch when{x==2=>{break;},else=>unit};};helper(x)};"};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Int,Diagnostic>::Err(error->diagnostic);}};
  let valid:Projected=try project(semantic);try validate(semantic,valid);try verify(try lower(valid->program));
  let reordered:SemanticProject=try renumber(semantic);let converted:Projected=try project(reordered);try validate(reordered,converted);try verify(try lower(converted->program));
  var index:Int=0;loop while(index<13){

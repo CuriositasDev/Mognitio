@@ -14,16 +14,16 @@ SRC = ROOT / "compiler/mgnc/src"
 # Add a test-only entry to the copy, keeping the production schema unchanged.
 PROBE = r'''
 public let readForTest:Function(String,String):Result<String,Diagnostic>=function(mode:String,text:String):Result<String,Diagnostic>{
- let chars:List<String>=text->scalars();
+ let chars:Source=source(text);
  branch when{mode=="key"=>{
   let key:KeyRead=try keyPath(chars,0);
-  branch when{key->parts->length()!=1||key->next!=chars->length()=>{
+  branch when{key->parts->length()!=1||key->next!=chars->chars->count=>{
    return Result<String,Diagnostic>::Err(bad(chars,0));
   },else=>unit};
   return Result<String,Diagnostic>::Ok(at(key->parts,0));
  },else=>unit};
  let value:TextRead=try quoted(chars,0,false);
- branch when{value->next!=chars->length()=>Result<String,Diagnostic>::Err(bad(chars,value->next)),
+ branch when{value->next!=chars->chars->count=>Result<String,Diagnostic>::Err(bad(chars,value->next)),
   else=>Result<String,Diagnostic>::Ok(value->value)}
 };
 '''
@@ -54,7 +54,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     subprocess.run([sys.executable, ROOT / "tests/mgnc/generate-unicode.py", "--check",
                     SRC / "WholeUnicode/unicode.mgn"], check=True)
-    for name in ("Data", "Width", "TextUtil", "Manifest", "WholeUnicode"):
+    for name in ("Data", "Width", "TextUtil", "Manifest", "WholeUnicode", "IntMap", "Tables"):
         shutil.copytree(SRC / name, src / name)
     with (src / "Manifest/manifest.mgn").open("a", encoding="utf-8") as module:
         module.write(PROBE)

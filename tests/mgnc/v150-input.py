@@ -9,7 +9,7 @@ def require(ok,detail):
  if not ok:raise AssertionError(detail)
 with tempfile.TemporaryDirectory(prefix="mgnc-v150-input-") as temp:
  work=Path(temp);harness=work/"harness";(harness/"src").mkdir(parents=True)
- for module in ("Data","Width","TextUtil","Manifest","InputData","Project"):
+ for module in ("Data","Width","TextUtil","Manifest","InputData","Project","WholeUnicode","IntMap","Tables","Utf8","SourceDigest","InputDiagnostics"):
   shutil.copytree(ROOT/"compiler/mgnc/src"/module,harness/"src"/module)
  (harness/"mognitio.toml").write_text('[project]\nname="probe"\nroot_namespace="Mgnc"\n')
  (harness/"src/probe.mgn").write_text(r'''namespace Mgnc;

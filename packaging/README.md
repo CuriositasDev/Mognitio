@@ -1,6 +1,6 @@
 # Linux toolchain distribution
 
-## Build 2.0.1
+## Build 2.1.0
 
 Use a clean Linux amd64 checkout with Git, Python 3.12+, bubblewrap with user
 namespaces, GNU time, dpkg-query and dpkg-deb. The CLI, runner, stdio language
@@ -20,7 +20,7 @@ approved copyright line. Missing HTML fails verification. For offline
 staging tests, supply these fields in a JSON fixture. Local notice verification
 requires only the Python standard library.
 
-The formal producer is the signed 2.0.0 distribution identified by
+The formal producer is the signed 2.0.1 distribution identified by
 `packaging/release-seed.json`. Both its source commit and build identifier are
 pinned. Keep `manifest.json`, `manifest.json.asc`, and both listed artifacts in
 one directory. The build verifies the repository public key's validity and
@@ -28,10 +28,10 @@ configured signing subkey, signature, artifact digests, and every extracted
 payload byte and permission before executing the producer. RC qualification
 records and same-version replacement builds are rejected.
 
-Extract the verified 2.0.0 Linux archive twice into separate SEED1 and SEED2
+Extract the verified 2.0.1 Linux archive twice into separate SEED1 and SEED2
 directories. Set MANIFEST to the absolute path of the signed manifest and OUT
 to a fresh absolute directory outside the checkout. Use GNU binutils and GnuPG
-for the bootstrap checks. Use the [2.0.0 tag](https://github.com/CuriositasDev/Mognitio/blob/v2.0.0/packaging/README.md#build-200)
+for the bootstrap checks. Use the [2.0.1 tag](https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/packaging/README.md#build-201)
 for the previous build.
 
     for n in 1 2; do
@@ -45,16 +45,15 @@ for the previous build.
         --release-compare-payload "$OUT/payload2" --output "$OUT/packages"
 
 Each graph retains the signed publication and checks generated integer-code
-parity before
-freezing its build identity. It records isolated A-to-B-to-C-to-D edges and
+parity before freezing its build identity. It records isolated A-to-B-to-C-to-D edges and
 requires C=D. Staging requires both graphs, B1=B2 and C1=D1=C2=D2, and selects
 only E1's C. Neither missing release graphs nor RC arguments can select generic
-packaging for 2.0.1. The Debian control version must be `2.0.1-1`, greater than
-both `1.9.0-1` and `2.0.0-1`. Both extracted distributions, installers, wrappers,
+packaging for 2.1.0. The Debian control version must be `2.1.0-1`, greater than
+`1.9.0-1`, `2.0.0-1`, and `2.0.1-1`. Both extracted distributions, installers, wrappers,
 permissions and notices must match before `manifest.json` is emitted.
 
 The offline installer applies formal identity, notice and parent-ownership
-checks to both 2.0.0 and 2.0.1, and preserves upgrades from 1.9.0 ownership
+checks to 2.0.0, 2.0.1, and 2.1.0, and preserves upgrades from 1.9.0 ownership
 records. Signing and publishing remain separate operations.
 
 The [license](../LICENSE) and third-party notices travel with the compiler.
@@ -64,7 +63,7 @@ An offline installation provides lib/mognitio/current/LICENSE under its prefix.
 With SEED19 pointing to the verified 1.9.0 payload, check the migration,
 editor profile and read-only tools before using a release candidate:
 
-    /usr/bin/python3 -IB tests/mgnc/v201-release-staging.py --producer-payload "$SEED1/mognitio/payload" --manifest "$MANIFEST"
+    /usr/bin/python3 -IB tests/mgnc/v210-release-staging.py --producer-payload "$SEED1/mognitio/payload" --manifest "$MANIFEST"
     for n in 1 2; do
         python3 -IB tests/mgnc/v200-beta-generations.py --release --graph "$OUT/graph$n" \
             --payload "$OUT/payload$n" --seed-payload "$SEED19" --output "$OUT/checks$n" || exit 1

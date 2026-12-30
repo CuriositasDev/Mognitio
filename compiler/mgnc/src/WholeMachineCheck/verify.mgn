@@ -1,6 +1,6 @@
 namespace Mgnc\WholeMachineCheck;
-use Mgnc\WholeContextCheck\{verify as contextLayout};
-use Mgnc\WholeIntegerPoolMachine\{Reference,Fragment,LabelIndex,Fragments,indexLabels,indexed as integerPoolMachine,fragment};
+use Mgnc\WholeContextCheck\{verifyMode as contextLayout};
+use Mgnc\WholeIntegerPoolMachine\{Reference,Fragment,LabelIndex,Fragments,indexLabels,indexedMode as integerPoolMachine,fragment,fragmentRange};
 use Mgnc\WholeContractMachine\{verify as contracts,indexed as contractsIndexed};
 use Mgnc\WholeDirectoryMachine\{verify as directory};
 use Mgnc\WholePathMachine\{verify as paths,indexed as pathsIndexed};
@@ -26,6 +26,8 @@ use Mgnc\WholeStandardProof\{helper as standardHelper,descriptors as standardDes
 use Mgnc\WholeChecks\{require,slotType,present};
 use Mgnc\Tables\{atList};
 use Mgnc\IntMap\{Map,create,get,put};
+use Mgnc\SuitePlan\{Mode};
+use Mgnc\WholeSiteMachine\{Bounds,bounds,verify as failureSites};
 let bytes:Function(Int,Int):List<Int>=function(value:Int,count:Int):List<Int>{
  var remaining:Int=value;var result:List<Int>=List<Int>[];var index:Int=0;loop while(index<count){let rem:Int=remaining%256;result=result->append(branch when{rem<0=>rem+256,else=>rem});remaining=remaining/256-branch when{rem<0=>1,else=>0};index=index+1;};result
 };
@@ -41,7 +43,7 @@ let fieldMatches:Function(Code,Int,List<Int>,Int,Int):Result<Bool,Diagnostic>=fu
  Result<Bool,Diagnostic>::Ok(item->kind==kind&&item->value==value&&same(item->bytes,opcode))
 };
 let straight:Function(Native,Body,Code,Operation,Int,Int,Int,Span):Result<Unit,Diagnostic>=function(plan:Native,body:Body,code:Code,op:Operation,start:Int,end:Int,bitmap:Int,span:Span):Result<Unit,Diagnostic>{
- let index:Int=start+1;let list:Bool=op->code=="list";
+ let index:Int=start;let list:Bool=op->code=="list";
  let count:Int=branch when{list=>8+op->inputs->length()*2,else=>2};
  try require(start>=0&&end-index==count,span,"machine source region");
  branch when{
@@ -148,8 +150,8 @@ let rootsAt:Function(PointIndex,Paged<Int>,Int):Result<Map,Diagnostic>=function(
  Result<Map,Diagnostic>::Ok(roots)
 };
 
-public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,initial:Code):Result<Unit,Diagnostic>{
- let span:Span=Span{start:0,end:0,line:1,column:1};let code:Code=flush(initial);let labelIndex:LabelIndex=try indexLabels(code);let labels:Map=labelIndex->labels;let integerFragments:Fragments=try integerPoolMachine(plan,code,labels);var callable:Map=create();
+public let verifyMode:Function(Native,Code,Mode):Result<Unit,Diagnostic>=function(plan:Native,initial:Code,mode:Mode):Result<Unit,Diagnostic>{
+ let span:Span=Span{start:0,end:0,line:1,column:1};let code:Code=flush(initial);let labelIndex:LabelIndex=try indexLabels(code);let labels:Map=labelIndex->labels;try failureSites(plan,code,labels,mode);let integerFragments:Fragments=try integerPoolMachine(plan,code,labels,mode);var callable:Map=create();
  var io:List<Int>=List<Int>[];loop over(plan->globals->pages->append(plan->globals->tail) as page:List<Global>){loop over(page as item:Global){branch when{item->standard!=""=>{io=io->append((try standardHelper(plan,item)));},else=>unit};};};
  // Index emitted standard pointers independently in one pass. Preserve each
  // global's register failure before its identity-count failure.
@@ -172,7 +174,7 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
  loop over(plan->constructors->pages->append(plan->constructors->tail) as page:List<Constructor>){loop over(page as item:Constructor){callable=try put(callable,item->entry,1);};};
 
  try require(labelIndex->owned,span,"machine label ownership");
- try contextLayout(plan,code);
+ try contextLayout(plan,code,mode);
  let abiPosition:Int=try get(labels,abiRevisionLabel);try require(plan->abiRevision==4&&abiPosition>=0,span,"machine private value ABI membership");let abiWord:Record=try lookup<Record>(code->records,abiPosition+1);let afterABI:Record=try lookup<Record>(code->records,abiPosition+2);try require(abiWord->kind==4&&abiWord->bytes->length()==0&&abiWord->value==4&&afterABI->kind==1&&afterABI->target==descriptorTableLabel,span,"machine private value ABI revision data");
  loop over(entries as helper:Helper){try require((try get(labels,helper->id))>=0,span,"unlinked runtime helper");};
  loop over(plan->globals->pages->append(plan->globals->tail) as page:List<Global>){loop over(page as value:Global){branch when{value->standard!=""=>{try standardAllocations(plan,code,labels,value,span);},else=>unit};};};
@@ -193,15 +195,15 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
 
    loop over(block->operations as op:Operation){
     let following:Int=branch when{position+1<markers->length()=>try atList<Int>(markers,position+1),else=>terminal};
-    let marker:Int=try atList<Int>(markers,position);
+    let marker:Int=try atList<Int>(markers,position);let region:Bounds=try bounds(plan,code,labels,mode,marker,following,span);
     branch when{op->unavailable->length()==0&&(op->code=="list"||op->code=="copy"||op->code=="boolean"||op->code=="unit")&&(branch on op->output{Parent::None=>false,Parent::Some(out:Int)=>true})=>{
      let bitmap:Int=branch when{op->code=="list"=>try get(pointRoots,position),else=>-1};
-     try straight(plan,body,code,op,try get(labels,marker),try get(labels,following),bitmap,span);
+     try straight(plan,body,code,op,region->lo,region->hi,bitmap,span);
      position=position+1;continue;
     },else=>unit};
     let part:Fragment=branch when{
      op->code=="integer"||op->code=="value-parameter"=>try lookup<Fragment>(integerFragments->parts,try get(integerFragments->sites,marker)),
-     else=>try fragment(code,labels,marker,following,span)
+     else=>try fragmentRange(code,region->lo,region->hi,span)
     };
     branch when{op->inputs->length()==2&&op->unavailable->length()==0&&
      (op->code=="add"||op->code=="sub"||op->code=="eq"||op->code=="ne"||op->code=="lt"||op->code=="le"||op->code=="gt"||op->code=="ge")=>{
@@ -245,3 +247,5 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
   };};owner=owner+1;
  };};Result<Unit,Diagnostic>::Ok(unit)
 };
+
+public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,initial:Code):Result<Unit,Diagnostic>{verifyMode(plan,initial,Mode::Ordinary)};

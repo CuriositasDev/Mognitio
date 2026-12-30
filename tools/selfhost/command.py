@@ -129,7 +129,16 @@ def prepare_and_run(compiler, build, argv):
 
     from .publication import Artifact
     with Artifact(output, on_cleanup_error=cleanup_diagnostic if command == b"test" else None) as artifact:
+        suite_inputs = []
+        suite_texts = {}
+
         def ready(inputs):
+            suite_inputs[:] = inputs
+            if command == b"test":
+                project_root = os.path.dirname(inputs[0])
+                for source in inputs[1:]:
+                    with open(source, "rb") as handle:
+                        suite_texts[os.path.relpath(source, project_root)] = handle.read()
             # Linux argv bytes belong to the generated program. Decode solely
             # for validation after the complete project passed static checking.
             for arg in arguments:
@@ -147,7 +156,7 @@ def prepare_and_run(compiler, build, argv):
         if result.status == "publication":
             return report(2, result.fields[1].rstrip("\n"))
         if command == b"test":
-            cases = cases_from(result.fields)
+            cases = cases_from(result.fields, suite_inputs, suite_texts)
             if cases:
                 artifact.verify_image()
             return run_suite(artifact.leaf, cases, cleanup=artifact.cleanup)

@@ -1,0 +1,92 @@
+namespace Mgnc\WholeScalarLookup;
+use Mgnc\Data\{Diagnostic,lookup};
+use Mgnc\WholeNativeData\{Native,Procedure};
+use Mgnc\WholeIR\{Body,Block,Operation,TextPart,ScalarRange};
+use Mgnc\WholeConcrete\{Instance};
+use Mgnc\SemanticData\{Module,Declaration};
+use Mgnc\Syntax\{Parent};
+use Mgnc\ForestData\{ForestNode};
+use Mgnc\NodeStorage\{getNode};
+use Mgnc\SourceData\{Lexeme};
+use Mgnc\TokenStorage\{getToken};
+use Mgnc\Tables\{atList};
+use Mgnc\IntMap\{Map,create,get,put};
+use Mgnc\Machine\{Code,label,jump,fresh};
+use Mgnc\WholeFrame\{end};
+use Mgnc\WholeX64\{load,constant,immediate,shift,byteLoad,alu};
+
+// Match one pure loop exactly. A changed comparison, increment, effect or
+// fallback must run the ordinary body, as must any other table definition.
+let pattern:String="function(scalar:String):Int{\n var value:Int=0;loop over(pages as page:String){loop over(page->scalars() as candidate:String){branch when{candidate==scalar=>{return value;},else=>unit};value=value+1;branch when{value==55296=>{value=57344;},else=>unit};};};-1\n}";
+let pageNumber:Function(Operation):Result<Int,Diagnostic>=function(op:Operation):Result<Int,Diagnostic>{
+ branch when{op->text->length()!=1=>{return Result<Int,Diagnostic>::Ok(-1);},else=>unit};
+ branch on try atList<TextPart>(op->text,0){
+  TextPart::Range(run:ScalarRange)=>{
+   let start:Int=run->first;let limit:Int=branch when{start==53248=>55296,else=>start+4096};
+   Result<Int,Diagnostic>::Ok(branch when{start>=0&&start<1114112&&start%4096==0&&run->last==limit-1=>start/4096,else=>-1})
+  },TextPart::Scalar(value:Int)=>Result<Int,Diagnostic>::Ok(-1),TextPart::Text(text:String)=>Result<Int,Diagnostic>::Ok(-1)}
+};
+// Verify the checked initializer, including list operand order. The syntax
+// bound permits exactly 272 string tokens, 271 commas and List<String>[].
+let complete:Function(Body):Result<Bool,Diagnostic>=function(body:Body):Result<Bool,Diagnostic>{
+ var slots:Map=create();var count:Int=0;var lists:Int=0;var inputs:List<Int>=List<Int>[];
+ loop over(body->blocks->pages->append(body->blocks->tail) as page:List<Block>){loop over(page as block:Block){
+  loop over(block->operations as op:Operation){
+   branch when{op->code=="string"=>{
+    let part:Int=try pageNumber(op);
+    branch when{part<0=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+    branch on op->output{Parent::None=>{return Result<Bool,Diagnostic>::Ok(false);},Parent::Some(slot:Int)=>{slots=try put(slots,slot,part);}};
+    count=count+1;
+   },op->code=="list"=>{
+    branch when{op->inputs->length()!=272=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+    inputs=op->inputs;lists=lists+1;
+   },else=>{return Result<Bool,Diagnostic>::Ok(false);}};
+  };
+ };};
+ var index:Int=0;loop over(inputs as slot:Int){
+  branch when{(try get(slots,slot))!=index=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};index=index+1;
+ };Result<Bool,Diagnostic>::Ok(count==272&&lists==1)
+};
+public let selected:Function(Native,Body):Result<Bool,Diagnostic>=function(plan:Native,body:Body):Result<Bool,Diagnostic>{
+ branch when{body->captures->length()!=0||body->parameters->length()!=1||body->resultType!=1=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ let id:Int=branch on body->declaration{Parent::Some(value:Int)=>value,Parent::None=>{return Result<Bool,Diagnostic>::Ok(false);}};
+ let binding:Declaration=try lookup<Declaration>(plan->concrete->types->headers->declarations,id);
+ branch when{binding->kind!=4||binding->name!="ordinal"=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ let module:Module=try lookup<Module>(plan->concrete->types->headers->modules,binding->file);
+ let tree:ForestNode=try getNode(module->tree->nodes,binding->body);
+ let first:Lexeme=try getToken(module->tree->source->tokens,tree->start);
+ let last:Lexeme=try getToken(module->tree->source->tokens,tree->end-1);
+ let expression:String=branch on module->source->text->slice(first->scalarStart,last->scalarEnd){
+  Result<String,SliceError>::Ok(value:String)=>value,Result<String,SliceError>::Err(error:SliceError)=>""};
+ branch when{expression!=pattern=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+ loop over(module->declarations as key:Int){
+  let table:Declaration=try lookup<Declaration>(plan->concrete->types->headers->declarations,key);
+  branch when{table->name=="pages"&&table->kind==4&&table->ordinal<binding->ordinal=>{
+   let node:ForestNode=try getNode(module->tree->nodes,table->body);
+   branch when{node->end-node->start!=549=>{return Result<Bool,Diagnostic>::Ok(false);},else=>unit};
+   loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as instances:List<Instance>){loop over(instances as instance:Instance){
+    branch on instance->body->declaration{Parent::None=>unit,Parent::Some(value:Int)=>{
+     branch when{value==key=>{return complete(instance->body);},else=>unit};
+    }};
+   };};
+  },else=>unit};
+ };Result<Bool,Diagnostic>::Ok(false)
+};
+// Strings have already passed strict UTF-8 validation. The one-scalar
+// guard makes the byte count the encoding width. No allocation or call.
+public let emit:Function(Code,Procedure):Code=function(initial:Code,procedure:Procedure):Code{
+ let done:Int=initial->nextLabel;let tag:Int=done+1;let leading:Int=done+2;let scan:Int=done+3;
+ var code:Code=fresh(initial,4);
+ code=load(code,2,5,24);code=immediate(code,0,-1);code=load(code,1,2,32);
+ code=constant(code,7,1,1);code=jump(code,List<Int>[15,133],done);
+ code=load(code,1,2,24);code=byteLoad(code,0,2,40);code=constant(code,7,1,1);code=jump(code,List<Int>[15,132],tag);
+ // For widths 2, 3 and 4 retain 5, 4 and 3 low bits respectively.
+ code=constant(code,7,1,3);code=jump(code,List<Int>[15,130],leading);
+ code=constant(code,4,0,15);
+ code=constant(code,7,1,4);code=jump(code,List<Int>[15,133],leading);code=constant(code,4,0,7);
+ code=label(code,leading);code=constant(code,4,0,31);
+ code=label(code,scan);code=constant(code,0,2,1);code=byteLoad(code,3,2,40);code=constant(code,4,3,63);
+ code=shift(code,4,0,6);code=alu(code,9,0,3);code=constant(code,5,1,1);code=constant(code,7,1,1);
+ code=jump(code,List<Int>[15,133],scan);
+ code=label(code,tag);code=shift(code,4,0,1);code=constant(code,0,0,1);end(label(code,done),procedure->frame)
+};

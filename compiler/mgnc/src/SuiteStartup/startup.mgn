@@ -9,7 +9,7 @@ use Mgnc\WholeFrameData\{Frame,Point};
 use Mgnc\WholeFrame\{begin,select};
 use Mgnc\WholeABI\{globalBase};
 use Mgnc\SuitePlan\{Suite,Entry};
-use Mgnc\SuiteMachine\{offset,selectCase,stage,event,stop};
+use Mgnc\SuiteMachine\{offset,selectCase,stage,event,stop,position};
 public let emit:Function(Code,Native,Suite):Result<Code,Diagnostic>=function(initial:Code,plan:Native,suite:Suite):Result<Code,Diagnostic>{
  let base:Int=offset(plan);var code:Code=entryStack(initial,false);
  // The gate and initialization event must precede even the first allocation.
@@ -28,11 +28,11 @@ public let emit:Function(Code,Native,Suite):Result<Code,Diagnostic>=function(ini
  };
  code=constant(code,0,4,32);code=jump(code,List<Int>[233],prepared);
  code=label(code,failed);code=symbol(code,7,151);code=immediate(code,6,34);
- code=jump(code,List<Int>[232],65);code=event(code,0,3,9);code=stop(code,4);
+ code=jump(code,List<Int>[232],65);code=event(code,0,3,11);code=stop(code,4);
  code=label(code,prepared);
  code=immediate(code,0,0);code=push(code,0);
  let frame:Frame=Frame{slots:3,outgoing:8,extent:160,entry:List<Bits<64>>[Bits<64>{1}],points:empty<Point>()};
- code=try begin(code,frame,List<Int>[],List<Int>[],131);code=try standardValues(code,plan);
+ code=try begin(code,frame,List<Int>[],List<Int>[],131);code=position(code,base,-2);code=try standardValues(code,plan);code=position(code,base,-1);
  let done:Int=code->nextLabel;code=fresh(code,1);
  loop over(suite->entries->pages->append(suite->entries->tail) as page:List<Entry>){loop over(page as entry:Entry){
   let next:Int=code->nextLabel;code=fresh(code,1);code=load(code,0,15,base);code=constant(code,7,0,entry->test->ordinal);code=jump(code,List<Int>[15,133],next);
@@ -40,7 +40,7 @@ public let emit:Function(Code,Native,Suite):Result<Code,Diagnostic>=function(ini
   code=load(code,2,15,globalBase);code=load(code,0,2,entry->cell*8);code=store(code,5,-88,0);code=select(code,133);
   code=load(code,0,5,-88);code=load(code,11,0,24);code=load(code,2,0,32);code=store(code,4,0,2);
   code=immediate(code,0,0);code=store(code,4,8,0);code=indirect(code,11,true);code=jump(code,List<Int>[233],done);code=label(code,next);
- };};code=stop(code,123);code=label(code,done);code=event(code,base,3,0);code=stop(code,0);
+ };};code=stop(code,123);code=label(code,done);code=position(code,base,-1);code=event(code,base,3,0);code=stop(code,0);
  loop over(List<Int>[131,132,133] as bitmap:Int){code=label(code,bitmap);code=field(code,4,3);code=field(code,4,branch when{bitmap==131=>1,bitmap==132=>3,else=>5});};
  Result<Code,Diagnostic>::Ok(code)
 };

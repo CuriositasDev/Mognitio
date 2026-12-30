@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         ubuntu: ["24.04", "26.04"]
-        previous: ["1.9.0", "2.0.0"]
+        previous: ["1.9.0", "2.0.0", "2.0.1"]
     env:
       PREVIOUS_VERSION: ${{ matrix.previous }}
     steps:

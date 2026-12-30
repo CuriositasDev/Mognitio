@@ -48,7 +48,7 @@ code=jump(code,List<Int>[233],exit);
   loop over(List<Int>[1,3,4,5,6,9,10,11] as reason:Int){
    let next:Int=code->nextLabel;code=fresh(code,1);code=constant(code,7,12,reason);code=jump(code,List<Int>[15,133],next);
    let kind:Int=branch when{reason==1=>9,reason==3=>2,reason==4=>3,reason==5=>4,reason==6=>7,reason==9=>8,reason==10=>1,else=>10};
-   code=testEvent(code,testBase,3,kind);code=testStop(code,branch when{reason==10=>5,else=>4});code=label(code,next);
+   branch when{reason==1=>{let ordinary:Int=code->nextLabel;code=fresh(code,1);code=load(code,0,15,testBase+24);code=constant(code,7,0,-2);code=jump(code,List<Int>[15,133],ordinary);code=immediate(code,0,-1);code=store(code,15,testBase+24,0);code=testEvent(code,testBase,3,11);code=testStop(code,4);code=label(code,ordinary);},else=>unit};code=testEvent(code,testBase,3,kind);code=testStop(code,branch when{reason==10=>5,else=>4});code=label(code,next);
   };code=testStop(code,123);
  },else=>unit};code=immediate(code,7,4);let statusReady:Int=code->nextLabel;let notInternal:Int=statusReady+1;code=fresh(code,2);code=constant(code,7,12,2);code=jump(code,List<Int>[15,133],notInternal);code=immediate(code,7,3);code=jump(code,List<Int>[233],statusReady);code=label(code,notInternal);code=constant(code,7,12,7);code=jump(code,List<Int>[15,133],statusReady);code=immediate(code,7,2);code=label(code,statusReady);let notAssertion:Int=code->nextLabel;code=fresh(code,1);code=constant(code,7,12,10);code=jump(code,List<Int>[15,133],notAssertion);code=immediate(code,7,5);code=label(code,notAssertion);code=immediate(code,0,60);code=raw(code,List<Int>[15,5]);
  code=label(code,150);code=raw(code,List<Int>[10]);

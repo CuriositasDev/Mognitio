@@ -49,6 +49,7 @@ class Case:
     identity: str
     declaration: Span
     sites: tuple[Span, ...]
+    site_masks: tuple[int, ...] = ()
 
 
 @dataclass(slots=True)
@@ -194,7 +195,7 @@ class Report:
                 data = self.case.declaration.render("test", message)
                 err.write(data, self.context)
             if outcome.site is not None and not self.assertion.done:
-                data = self.case.sites[outcome.site].render("assertion", "assertion failed")
+                data = self.case.sites[outcome.site].render(outcome.kind, "assertion failed" if outcome.kind == "assertion" else "failure originated here")
                 err.write(data, self.assertion)
         if not out.failed and not self.result.done:
             detail = " " + outcome.kind if outcome.kind else ""
@@ -237,7 +238,7 @@ def run_suite(image, cases, stdout_fd=1, stderr_fd=2, *, cleanup=None):
             return False
 
     try:
-        reports = [Report(case, Outcome(i, len(case.sites))) for i, case in enumerate(cases)]
+        reports = [Report(case, Outcome(i, len(case.sites), case.site_masks)) for i, case in enumerate(cases)]
         for row in reports:
             ident = one_line(row.case.identity)
 

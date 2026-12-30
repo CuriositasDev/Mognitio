@@ -1,9 +1,9 @@
 namespace Mgnc\InputData;
 use Mgnc\Data\{Span,Diagnostic,problem};
-use Std\Io\{IoError,IoOperation,IoErrorKind,IoErrorPhase,PathInfoError};
+use Std\Io\{FileIdentity,IoError,IoOperation,IoErrorKind,IoErrorPhase,PathInfoError};
 public type InputError=product{status:Int;path:String;diagnostic:Diagnostic;positionKnown:Bool;operation:String;kind:String;ioPhase:String;};
-public type SourceUnit=product{path:String;displayPath:String;relativePath:String;expectedNamespace:String;text:String;};
-public type ProjectInput=product{manifestPath:String;manifestText:String;rootNamespace:String;entry:Int;sources:List<SourceUnit>;};
+public type SourceUnit=product{owner:String;path:String;displayPath:String;relativePath:String;expectedNamespace:String;text:String;};
+public type ProjectInput=product{name:String;identities:List<FileIdentity>;manifestPath:String;manifestText:String;rootNamespace:String;entry:Int;sources:List<SourceUnit>;};
 public let failure:Function(Int,String,String,String):InputError=function(status:Int,path:String,phase:String,message:String):InputError{
  InputError{status:status,path:path,diagnostic:problem(phase,Span{start:0,end:0,line:1,column:1},message),
  positionKnown:false,operation:"",kind:"",ioPhase:""}

@@ -5,7 +5,7 @@ use Mgnc\Data\{Diagnostic,number};
 use Mgnc\Machine\{Code,Record,flush};
 use Mgnc\WholeNativeData\{Native};
 use Mgnc\WholeNativeEmit\{emitMode};
-use Mgnc\WholeMachineCheck\{verify};
+use Mgnc\WholeMachineCheck\{verifyMode};
 use Mgnc\SuitePlan\{Mode};
 use Mgnc\Encode\{encode,size};
 use Mgnc\WorkerWire\{send,header,record,diagnostic};
@@ -15,7 +15,7 @@ use Mgnc\TextUtil\{at,cut};
 // chunks preserve arbitrary octets on the existing UTF-8 control transport.
 public let application:Function(List<String>,Native):Int=function(fields:List<String>,plan:Native):Int{
  let code:Code=branch on emitMode(plan,Mode::Application){Result<Code,Diagnostic>::Ok(value:Code)=>flush(value),Result<Code,Diagnostic>::Err(error:Diagnostic)=>{return diagnostic(fields,3,"compiler",error,false);}};
- branch on verify(plan,code){Result<Unit,Diagnostic>::Ok(value:Unit)=>unit,Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{return diagnostic(fields,3,"compiler",error,false);}};
+ branch on verifyMode(plan,code,Mode::Application){Result<Unit,Diagnostic>::Ok(value:Unit)=>unit,Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{return diagnostic(fields,3,"compiler",error,false);}};
  let bytes:Bytes=branch on encode(code){Result<Bytes,Diagnostic>::Ok(value:Bytes)=>value,Result<Bytes,Diagnostic>::Err(error:Diagnostic)=>{return diagnostic(fields,3,"compiler",error,false);}};
  branch when{!send(header(fields,"application"))||!record(List<String>[number(bytes->length()-120)])=>{return 3;},else=>unit};
  let hex:String="0123456789abcdef";var alphabet:List<String>=List<String>[];var i:Int=0;

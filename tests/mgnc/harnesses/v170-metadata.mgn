@@ -1,5 +1,6 @@
 namespace Mgnc;
 use Mgnc\Data\{Paged,Span,Diagnostic,lookup,number};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\SemanticData\{Headers,Declaration,Attribute};
@@ -28,8 +29,8 @@ let mutate:Function(Project,Int):Result<Project,Diagnostic>=function(project:Pro
  };};try require(false,Span{start:0,end:0,line:1,column:1},"metadata mutation target absent");Result<Project,Diagnostic>::Ok(project)
 };
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
- let span:Span=Span{start:0,end:0,line:1,column:1};let source:SourceUnit=SourceUnit{path:"metadata.mgn",displayPath:"metadata.mgn",relativePath:"metadata.mgn",expectedNamespace:"",text:"namespace App;alias Probe=Function():Unit;@test public let probe:Probe=function():Unit{assert true;};let main:Function(List<String>):Int=function(args:List<String>):Int{0};"};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
+ let span:Span=Span{start:0,end:0,line:1,column:1};let source:SourceUnit=SourceUnit{owner:"",path:"metadata.mgn",displayPath:"metadata.mgn",relativePath:"metadata.mgn",expectedNamespace:"",text:"namespace App;alias Probe=Function():Unit;@test public let probe:Probe=function():Unit{assert true;};let main:Function(List<String>):Int=function(args:List<String>):Int{0};"};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[source]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
  let project:Project=try lower(semantic);try verify(semantic,project);
  var mutation:Int=0;loop while(mutation<5){branch on verify(semantic,try mutate(project,mutation)){
   Result<Unit,Diagnostic>::Ok(value:Unit)=>{try require(false,span,"accepted metadata mutation");},

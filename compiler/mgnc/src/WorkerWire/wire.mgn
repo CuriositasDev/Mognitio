@@ -70,3 +70,16 @@ public let prepareStage:Function(List<String>,ProjectInput):String=function(fiel
  branch when{!send("MGN-PREPARED/1\0"+at(fields,2)+"\0")=>{return "";},else=>unit};
  let stage:String=receive();branch when{contains(stage,"\0")=>"",else=>stage}
 };
+
+// Source order is the project-wide UTF-8 display-path order. Standard modules
+// are appended after these entries and never appear in the file table.
+public let fileTable:Function(ProjectInput):Bool=function(input:ProjectInput):Bool{
+ var index:Int=0;loop over(input->sources as source:SourceUnit){
+  branch when{!record(List<String>["F",number(index),source->displayPath])=>{return false;},else=>unit};index=index+1;
+ };true
+};
+public let fileNumber:Function(ProjectInput,String):String=function(input:ProjectInput,path:String):String{
+ var index:Int=0;loop over(input->sources as source:SourceUnit){
+  branch when{source->displayPath==path||source->path==path=>{return number(index);},else=>unit};index=index+1;
+ };""
+};

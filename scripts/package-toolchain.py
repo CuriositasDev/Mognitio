@@ -109,7 +109,7 @@ def run(args):
     else:
         raise ValueError("Unsupported payload format")
     version = identity["version"]
-    release = version in ("2.0.0", "2.0.1")
+    release = version in ("2.0.0", "2.0.1", "2.1.0")
     if release and version != (ROOT / "VERSION").read_text().strip():
         raise ValueError("Payload version differs from the frozen VERSION")
     graphs = tuple(getattr(args, key, None) for key in
@@ -216,7 +216,8 @@ def run(args):
                     actual = subprocess.check_output(["dpkg-deb", "-f", deb_file, field], text=True).strip()
                     if actual != value:
                         raise ValueError("Debian control field mismatch: " + field)
-                for previous in (("1.9.0-1", "2.0.0-1") if version == "2.0.1"
+                for previous in (("1.9.0-1", "2.0.0-1", "2.0.1-1") if version == "2.1.0"
+                                 else ("1.9.0-1", "2.0.0-1") if version == "2.0.1"
                                  else ("1.9.0-1", "2.0.0~rc.2-1")):
                     subprocess.run(["dpkg", "--compare-versions", previous, "lt", deb_version + "-1"], check=True)
         manifest = {"schema": 1, "identity": identity,

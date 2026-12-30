@@ -99,9 +99,16 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
-def failure(code):
+def failure(code, reason="", target=""):
     code = code if code in ERROR_MESSAGES else "analysis_failed"
-    return {"isError": True, "content": [{"type": "text", "text": encode({"code": code, "message": ERROR_MESSAGES[code]}).decode("utf-8")}]}
+    message = ERROR_MESSAGES[code]
+    if reason and code == "project_invalid":
+        if not valid_string(reason) or len(reason.encode("utf-8")) > 8192 or "\x00" in reason:
+            raise ValueError("Invalid input failure reason")
+        if target != "mognitio.toml" and target != "src" and not path_in_scope(target):
+            raise ValueError("Invalid input failure target")
+        message += " " + target + ": " + reason
+    return {"isError": True, "content": [{"type": "text", "text": encode({"code": code, "message": message}).decode("utf-8")}]}
 
 
 def success(value):
@@ -416,8 +423,8 @@ class Server:
         self.stop_job()
         try:
             value = json.loads(job["bytes"])
-            if set(value) == {"error"}:
-                result = response(job["id"], failure(value["error"]))
+            if "error" in value and set(value).issubset({"error", "reason", "target"}):
+                result = response(job["id"], failure(value["error"], value.get("reason", ""), value.get("target", "")))
             else:
                 result = bounded_result(job["id"], job["name"], value)
         except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
@@ -496,6 +503,8 @@ def worker_main(argv):
                 value = value["structuredContent"]
         except ToolError as error:
             value = {"error": error.code if error.code in ERROR_MESSAGES else "analysis_failed"}
+            if value["error"] == "project_invalid" and getattr(error, "target", ""):
+                value.update(reason=error.message, target=error.target)
     except BaseException:
         value = {"error": "analysis_failed"}
     wire = encode(value)

@@ -1,9 +1,10 @@
 namespace Mgnc\WholeContextCheck;
-// Literal layout and opcode oracles are independent of the startup producer.
 use Mgnc\Data\{Diagnostic,Span,lookup};
 use Mgnc\Machine\{Code,Record};
 use Mgnc\WholeNativeData\{Native};
 use Mgnc\WholeChecks\{require};
+use Mgnc\SuitePlan\{Mode,Suite};
+// Literal layout and opcode oracles are independent of the startup producer.
 let same:Function(List<Int>,List<Int>):Bool=function(left:List<Int>,right:List<Int>):Bool{
  branch when{left->length()!=right->length()=>{return false;},else=>unit};var i:Int=0;loop over(left as value:Int){branch on right->at(i){Result<Int,IndexError>::Ok(other:Int)=>{branch when{value!=other=>{return false;},else=>unit};},Result<Int,IndexError>::Err(error:IndexError)=>{return false;}};i=i+1;};true
 };
@@ -13,13 +14,14 @@ let field:Function(Code,Int,Int,List<Int>,Int):Result<Unit,Diagnostic>=function(
 let reference:Function(Code,Int,Int):Result<Unit,Diagnostic>=function(code:Code,at:Int,target:Int):Result<Unit,Diagnostic>{
  let item:Record=try lookup<Record>(code->records,at);try require(item->kind==5&&same(item->bytes,List<Int>[72,184])&&item->target==target,Span{start:0,end:0,line:1,column:1},"machine runtime context table reference");Result<Unit,Diagnostic>::Ok(unit)
 };
-public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,code:Code):Result<Unit,Diagnostic>{
+public let verifyMode:Function(Native,Code,Mode):Result<Unit,Diagnostic>=function(plan:Native,code:Code,mode:Mode):Result<Unit,Diagnostic>{
  let span:Span=Span{start:0,end:0,line:1,column:1};var site:Int= -1;var testing:Bool=false;var index:Int=0;
  // Startup always precedes the first runtime allocation and all procedure code.
  loop while(index<code->records->count){let item:Record=try lookup<Record>(code->records,index);
   branch when{item->kind==3&&item->value==32&&same(item->bytes,List<Int>[72,129,236])=>{testing=true;},else=>unit};
   branch when{item->kind==5&&item->target==176=>{site=index;break;},else=>unit};index=index+1;
  };
+ let expectedTesting:Bool=branch on mode{Mode::Testing(suite:Suite)=>true,Mode::Ordinary=>false,Mode::Application=>false};try require(testing==expectedTesting,span,"machine explicit emission mode");
  try require(plan->abiRevision==4&&site>=10,span,"machine runtime context membership");
  let globals:Int=plan->globals->count;let modules:Int=plan->moduleCount;let base:Int=272+(globals+modules)*8;let used:Int=base+branch when{testing=>32,else=>0};
  try require(globals>=0&&modules>=0&&272+globals*8<=2147483647&&used<=2147483648,span,"machine runtime context displacement range");
@@ -49,3 +51,5 @@ public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Na
  branch when{testing=>{var word:Int=0;loop while(word<4){try field(code,site+36+word*2,3,List<Int>[72,139,132,36],word*8);try field(code,site+37+word*2,3,List<Int>[73,137,135],base+word*8);word=word+1;};},else=>unit};
  Result<Unit,Diagnostic>::Ok(unit)
 };
+
+public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,code:Code):Result<Unit,Diagnostic>{verifyMode(plan,code,Mode::Ordinary)};

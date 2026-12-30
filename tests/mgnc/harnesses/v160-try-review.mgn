@@ -1,5 +1,6 @@
 namespace Mgnc;
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup,number};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\WholeIR\{Project,Body,Block,Operation,TrySite};
@@ -22,8 +23,8 @@ let rejected:Function(Result<Unit,Diagnostic>,String):Result<Unit,Diagnostic>=fu
  Result<Unit,Diagnostic>::Ok(unit)
 };
 let test:Function(String):Result<Unit,Diagnostic>=function(text:String):Result<Unit,Diagnostic>{
- let span:Span=Span{start:0,end:0,line:1,column:1};let input:SourceUnit=SourceUnit{path:"input.mgn",displayPath:"input.mgn",relativePath:"input.mgn",expectedNamespace:"",text:text};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
+ let span:Span=Span{start:0,end:0,line:1,column:1};let input:SourceUnit=SourceUnit{owner:"",path:"input.mgn",displayPath:"input.mgn",relativePath:"input.mgn",expectedNamespace:"",text:text};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
  let project:Project=try lower(semantic);try verify(semantic,project);var bodyId:Int=0;var found:Int=0;
  loop over(project->bodies->pages->append(project->bodies->tail) as page:List<Body>){loop over(page as body:Body){
   loop over(body->tries as site:TrySite){

@@ -12,7 +12,7 @@ public let attach:Function(Headers):Result<Headers,Diagnostic>=function(headers:
  var result:Headers=headers;var catalogIndex:Int=0;
  loop over(List<String>[io,numeric,binary] as text:String){
   let identity:String=branch when{catalogIndex==0=>"standard:Std\\Io@1.5.0",catalogIndex==1=>"standard:Std\\Numeric@1.2.0",else=>"standard:Std\\Binary@1.2.0"};catalogIndex=catalogIndex+1;
-  let source:SourceUnit=SourceUnit{path:identity,displayPath:identity,relativePath:identity,expectedNamespace:"",text:text};
+  let source:SourceUnit=SourceUnit{owner:"Std",path:identity,displayPath:identity,relativePath:identity,expectedNamespace:"",text:text};
   let tree:SyntaxForest=try analyzeSyntax(text);
   result=try scan(result->input,result->modules,result->declarations,result->names,source,tree,true);
  };

@@ -1,0 +1,81 @@
+namespace Mgnc\WholeSiteMachine;
+use Mgnc\Data\{Diagnostic,Span,lookup};
+use Mgnc\Machine\{Code,Record};
+use Mgnc\WholeNativeData\{Native,Procedure};
+use Mgnc\WholeConcrete\{Instance};
+use Mgnc\WholeIR\{Block,Operation,Origin};
+use Mgnc\SuitePlan\{Mode,Suite,Site};
+use Mgnc\SuiteSites\{mask};
+use Mgnc\SemanticValues\{Node};
+use Mgnc\WholeChecks\{require};
+use Mgnc\IntMap\{Map,get,create,put};
+use Mgnc\Tables\{atList};
+public type Bounds=product{lo:Int;hi:Int;};
+let same:Function(List<Int>,List<Int>):Bool=function(a:List<Int>,b:List<Int>):Bool{branch when{a->length()!=b->length()=>{return false;},else=>unit};var i:Int=0;loop over(a as x:Int){branch on b->at(i){Result<Int,IndexError>::Ok(y:Int)=>{branch when{x!=y=>{return false;},else=>unit};},Result<Int,IndexError>::Err(e:IndexError)=>{return false;}};i=i+1;};true};
+let equalSpan:Function(Span,Span):Bool=function(a:Span,b:Span):Bool{a->start==b->start&&a->end==b->end&&a->line==b->line&&a->column==b->column};
+let positionStore:Function(Native,Record):Result<Bool,Diagnostic>=function(plan:Native,item:Record):Result<Bool,Diagnostic>{let size:Int=item->bytes->length();Result<Bool,Diagnostic>::Ok(item->kind==3&&item->value==272+(plan->globals->count+plan->moduleCount)*8+24&&size>=3&&(try atList<Int>(item->bytes,size-3))==73&&(try atList<Int>(item->bytes,size-2))==137&&(try atList<Int>(item->bytes,size-1))==135)};
+public let pair:Function(Native,Code,Int,Int,Span):Result<Unit,Diagnostic>=function(plan:Native,code:Code,index:Int,value:Int,span:Span):Result<Unit,Diagnostic>{
+ let first:Record=try lookup<Record>(code->records,index);let second:Record=try lookup<Record>(code->records,index+1);
+ let displacement:Int=272+(plan->globals->count+plan->moduleCount)*8+24;
+ try require(displacement>=272&&displacement<=2147483647&&first->kind==4&&first->target==0&&first->value==value&&same(first->bytes,List<Int>[72,184])&&second->kind==3&&second->target==0&&second->value==displacement&&same(second->bytes,List<Int>[73,137,135]),span,"test failure position encoding");Result<Unit,Diagnostic>::Ok(unit)
+};
+public let bounds:Function(Native,Code,Map,Mode,Int,Int,Span):Result<Bounds,Diagnostic>=function(plan:Native,code:Code,labels:Map,mode:Mode,marker:Int,following:Int,span:Span):Result<Bounds,Diagnostic>{
+ var lo:Int=(try get(labels,marker))+1;var hi:Int=try get(labels,following);try require(lo>0&&hi>lo,span,"machine source region");
+ branch on mode{Mode::Testing(suite:Suite)=>{let site:Int=try get(suite->byLabel,marker);branch when{site>=0=>{try require(hi-lo>4,span,"empty test operation body");try pair(plan,code,lo,site,span);try pair(plan,code,hi-2,-1,span);lo=lo+2;hi=hi-2;},else=>unit};},Mode::Ordinary=>unit,Mode::Application=>unit};
+ // Only the two verified boundary pairs may write the position word.
+ var cursor:Int=lo;loop while(cursor<hi){let record:Record=try lookup<Record>(code->records,cursor);try require(!(try positionStore(plan,record)),span,"unexpected test position write");cursor=cursor+1;};
+ Result<Bounds,Diagnostic>::Ok(Bounds{lo:lo,hi:hi})
+};
+let site:Function(Suite,Int,Int,Int,Origin,Span):Result<Unit,Diagnostic>=function(suite:Suite,index:Int,label:Int,kindMask:Int,origin:Origin,display:Span):Result<Unit,Diagnostic>{
+ let actual:Site=try lookup<Site>(suite->sites,index);try require(actual->label==label&&actual->kindMask==kindMask&&actual->origin->file==origin->file&&actual->origin->node==origin->node&&equalSpan(actual->origin->span,origin->span)&&equalSpan(actual->displaySpan,display)&&(try get(suite->byLabel,label))==index,origin->span,"test failure site metadata");Result<Unit,Diagnostic>::Ok(unit)
+};
+let startupSites:Function(Native,Code,Map,Suite,Span):Result<Unit,Diagnostic>=function(plan:Native,code:Code,labels:Map,suite:Suite,span:Span):Result<Unit,Diagnostic>{
+ let limit:Int=try get(labels,131);var index:Int=1;var writes:Int=0;
+ loop while(index<limit){
+  let record:Record=try lookup<Record>(code->records,index);
+  branch when{try positionStore(plan,record)=>{
+   branch when{writes==0=>{
+    let source:Record=try lookup<Record>(code->records,index-1);
+    try require(source->kind==3&&source->value==24&&same(source->bytes,List<Int>[72,139,132,36]),span,"startup position transfer");
+   },else=>{try pair(plan,code,index-1,branch when{writes==1=>-2,else=>-1},span);}};
+   writes=writes+1;
+  },else=>unit};index=index+1;
+ };
+ try require(writes==suite->entries->count+4,span,"startup position clears");
+ Result<Unit,Diagnostic>::Ok(unit)
+};
+public let verify:Function(Native,Code,Map,Mode):Result<Unit,Diagnostic>=function(plan:Native,code:Code,labels:Map,mode:Mode):Result<Unit,Diagnostic>{
+ let span:Span=Span{start:0,end:0,line:1,column:1};var owner:Int=0;var index:Int=0;var allowed:Map=create();var bodyLabels:Map=create();var bodyRecords:Map=create();var nextRegion:Int=0;
+ branch on mode{Mode::Testing(tests:Suite)=>{try startupSites(plan,code,labels,tests,span);},Mode::Ordinary=>unit,Mode::Application=>unit};
+ loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
+  let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);var blockId:Int=0;
+  branch on mode{Mode::Testing(suite:Suite)=>{
+   // acceptArguments ends at a fresh label immediately before this pair.
+   let entry:Int=try get(labels,procedure->blocks+instance->body->entry);try pair(plan,code,entry-2,-1,span);allowed=try put(allowed,entry-1,1);
+  },Mode::Ordinary=>unit,Mode::Application=>unit};
+  loop over(instance->body->blocks->pages->append(instance->body->blocks->tail) as blocks:List<Block>){loop over(blocks as block:Block){
+   let markers:List<Int>=try lookup<List<Int>>(procedure->operationLabels,blockId);var operationId:Int=0;
+   loop over(block->operations as op:Operation){let label:Int=try atList<Int>(markers,operationId);let kindMask:Int=try mask(plan,instance->body,op);let following:Int=branch when{operationId+1<markers->length()=>try atList<Int>(markers,operationId+1),else=>try lookup<Int>(procedure->terminatorLabels,blockId)};let region:Bounds=try bounds(plan,code,labels,mode,label,following,span);
+    branch on mode{Mode::Testing(suite:Suite)=>{branch when{kindMask>0=>{allowed=try put(allowed,region->lo-1,1);allowed=try put(allowed,region->hi+1,1);},else=>unit};},Mode::Ordinary=>unit,Mode::Application=>unit};
+    var cursor:Int=region->lo;loop while(cursor<region->hi){let item:Record=try lookup<Record>(code->records,cursor);branch when{item->kind==2=>{bodyRecords=try put(bodyRecords,cursor,nextRegion);},else=>unit};branch when{item->kind==1=>{bodyLabels=try put(bodyLabels,item->target,nextRegion);},else=>unit};
+     branch when{item->kind==2&&item->bytes->length()>0&&(try atList<Int>(item->bytes,item->bytes->length()-1))!=232=>{let target:Int=try get(labels,item->target);try require((target>=region->lo&&target<region->hi)||item->target>=1&&item->target<=9||item->target==67||item->target==72,span,"operation branch bypasses position clear");},else=>unit};cursor=cursor+1;
+    };nextRegion=nextRegion+1;
+    branch on mode{Mode::Testing(suite:Suite)=>{branch when{kindMask>0=>{let node:Node=try lookup<Node>(suite->state->nodes,op->origin->node);try site(suite,index,label,kindMask,op->origin,node->extent);index=index+1;},else=>{try require((try get(suite->byLabel,label))<0,span,"unexpected operation failure site");}};},Mode::Ordinary=>unit,Mode::Application=>unit};operationId=operationId+1;
+   };
+   let terminal:Int=try lookup<Int>(procedure->terminatorLabels,blockId);let name:String=block->terminator->code;
+   branch on mode{Mode::Testing(suite:Suite)=>{branch when{name=="assertion"||name=="panic"=>{
+    try site(suite,index,terminal,branch when{name=="assertion"=>2,else=>4},block->terminator->origin,block->terminator->origin->span);try pair(plan,code,(try get(labels,terminal))+1,index,span);allowed=try put(allowed,(try get(labels,terminal))+2,1);index=index+1;
+    branch when{name=="panic"=>{
+     let argument:Record=try lookup<Record>(code->records,(try get(labels,terminal))+3);
+     let slot:Int=try atList<Int>(block->terminator->inputs,0);
+     try require(argument->kind==3&&argument->target==0&&argument->value== -72-8*slot&&same(argument->bytes,List<Int>[72,139,189]),span,"test panic message slot");
+    },else=>unit};
+    let jump:Record=try lookup<Record>(code->records,(try get(labels,terminal))+branch when{name=="assertion"=>3,else=>4});try require(jump->kind==2&&jump->target==branch when{name=="assertion"=>67,else=>3}&&same(jump->bytes,List<Int>[233]),span,"test terminal failure target");
+   },else=>{try require((try get(suite->byLabel,terminal))<0,span,"unexpected terminal failure site");}};},Mode::Ordinary=>unit,Mode::Application=>unit};blockId=blockId+1;
+  };};
+  var cursor:Int=(try get(labels,procedure->entry))+1;let end:Int=try get(labels,procedure->endLabel);
+  loop while(cursor<end){let item:Record=try lookup<Record>(code->records,cursor);branch when{try positionStore(plan,item)=>{try require((try get(allowed,cursor))>=0,span,"unregistered procedure position write");},else=>unit};cursor=cursor+1;};owner=owner+1;
+ };};branch on mode{Mode::Testing(suite:Suite)=>{try require(index==suite->sites->count,span,"test failure site count");},Mode::Ordinary=>unit,Mode::Application=>unit};
+ var cursor:Int=0;loop while(cursor<code->records->count){let item:Record=try lookup<Record>(code->records,cursor);branch when{item->kind==2=>{let targetRegion:Int=try get(bodyLabels,item->target);branch when{targetRegion>=0=>{try require((try get(bodyRecords,cursor))==targetRegion,span,"external branch enters operation body");},else=>unit};},else=>unit};cursor=cursor+1;};
+ branch on mode{Mode::Testing(suite:Suite)=>{var label:Int=0;var mapped:Int=0;loop while(label<code->nextLabel){let position:Int=try get(suite->byLabel,label);branch when{position>=0=>{let actual:Site=try lookup<Site>(suite->sites,position);try require(actual->label==label,span,"failure site inverse mapping");mapped=mapped+1;},else=>unit};label=label+1;};try require(mapped==index,span,"failure site inverse count");},Mode::Ordinary=>unit,Mode::Application=>unit};Result<Unit,Diagnostic>::Ok(unit)
+};

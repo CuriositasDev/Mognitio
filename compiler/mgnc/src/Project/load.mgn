@@ -1,9 +1,12 @@
 namespace Mgnc\Project;
 use Std\Io\{readTextFile,readDirectory,inspectPath,joinPath,IoError,PathInfo,PathInfoError,FileIdentity,DirectoryEntry,DirectoryEntryKind};
 use Mgnc\InputData\{InputError,SourceUnit,ProjectInput,failure,fromIo,fromInspection,kindName};
-use Mgnc\Data\{Related,Diagnostic};
+use Mgnc\Data\{Span,Related,Diagnostic,problem};
 use Mgnc\TextUtil\{at,code,cut,starts,ends,identifier};
-use Mgnc\Manifest\{Manifest,parse};
+use Mgnc\Manifest\{Manifest,Dependency,FilePin,parse};
+use Mgnc\InputDiagnostics\{escapePath};
+use Mgnc\IntMap\{Map,create,get,put};
+use Mgnc\SourceDigest\{digest};
 type Pending=product{path:String;relative:String;nameSpace:String;valid:Bool;info:PathInfo;order:Int;name:String;};
 let inspect:Function(String):Result<PathInfo,InputError>=function(path:String):Result<PathInfo,InputError>{
  branch on inspectPath(path){Result<PathInfo,PathInfoError>::Ok(info:PathInfo)=>Result<PathInfo,InputError>::Ok(info),
@@ -47,10 +50,138 @@ let before:Function(Pending,Pending):Bool=function(a:Pending,b:Pending):Bool{
   let next:Int=code(cut(a->name,b->name->length(),b->name->length()+1));return next>=0&&next<47;
  },else=>unit};a->order<b->order
 };
+
+template item<T> = function(values:List<T>,index:Int):T{
+ branch on values->at(index){Result<T,IndexError>::Ok(value:T)=>value,Result<T,IndexError>::Err(error:IndexError)=>panic{"project index"}}
+};
+// Most sibling lists are already ordered. Merge only if "/" changed a pair.
+let sorted:Function(List<Pending>):List<Pending>=function(children:List<Pending>):List<Pending>{
+ var i:Int=1;
+ loop while(i<children->length()&&before(item<Pending>(children,i-1),item<Pending>(children,i))){i=i+1;};
+ branch when{i>=children->length()=>{return children;},else=>unit};
+ var values:List<Pending>=children;var width:Int=1;
+ loop while(width<values->length()){
+  var output:List<Pending>=List<Pending>[];var start:Int=0;
+  loop while(start<values->length()){
+   let middle:Int=start+width;let end:Int=middle+width;var left:Int=start;var right:Int=middle;
+   loop while((left<middle&&left<values->length())||(right<end&&right<values->length())){
+    branch when{right>=end||right>=values->length()||(left<middle&&before(item<Pending>(values,left),item<Pending>(values,right)))=>{
+     output=output->append(item<Pending>(values,left));left=left+1;
+    },else=>{output=output->append(item<Pending>(values,right));right=right+1;}};
+   };start=end;
+  };values=output;width=width*2;
+ };values
+};
+let childrenOf:Function(Pending,Manifest):Result<List<Pending>,InputError>=function(current:Pending,manifest:Manifest):Result<List<Pending>,InputError>{
+ let entries:List<DirectoryEntry>=branch on readDirectory(current->path){
+  Result<List<DirectoryEntry>,IoError>::Ok(value:List<DirectoryEntry>)=>value,
+  Result<List<DirectoryEntry>,IoError>::Err(error:IoError)=>{return Result<List<Pending>,InputError>::Err(fromIo(error));}};
+ var children:List<Pending>=List<Pending>[];
+ loop over(entries as child:DirectoryEntry){
+  let relative:String=branch when{current->relative==""=>child->name,else=>current->relative+"/"+child->name};
+  let path:String=try join(current->path,child->name);
+  branch when{symlink(child->kind)=>{return Result<List<Pending>,InputError>::Err(failure(2,"src/"+relative,"io","symlink input is forbidden"));},else=>unit};
+  let info:PathInfo=try inspect(path);
+  branch when{symlink(info->kind)=>{return Result<List<Pending>,InputError>::Err(failure(2,"src/"+relative,"io","symlink input is forbidden"));},else=>unit};
+  var valid:Bool=current->valid;var expected:String=current->nameSpace;
+  branch when{directory(info->kind)=>{
+   valid=valid&&identifier(child->name);expected=expected+"\\"+child->name;
+   branch when{current->relative=="Deps"=>{
+    loop over(manifest->dependencies as dep:Dependency){
+     branch when{dep->id==child->name=>{expected=dep->root;valid=true;break;},else=>unit};
+    };
+   },else=>unit};
+  },!ends(child->name,".mgn")=>{continue;},
+   !regular(info->kind)=>{return Result<List<Pending>,InputError>::Err(failure(2,"src/"+relative,"io","source must be a regular file"));},else=>unit};
+  children=children->append(Pending{path:path,relative:relative,nameSpace:expected,valid:valid,info:info,order:children->length(),name:child->name});
+ };
+ Result<List<Pending>,InputError>::Ok(sorted(children))
+};
+type Frame=product{siblings:List<Pending>;next:Int;parentIndex:Int;};
+type Inventory=product{files:List<Pending>;identities:List<FileIdentity>;};
+let enumerate:Function(Pending,Manifest,FileIdentity):Result<Inventory,InputError>=function(root:Pending,manifest:Manifest,identity:FileIdentity):Result<Inventory,InputError>{
+ var identities:List<FileIdentity>=List<FileIdentity>[identity];var files:List<Pending>=List<Pending>[];
+ var siblings:List<Pending>=try childrenOf(root,manifest);var next:Int=0;
+ var frames:List<Frame>=List<Frame>[];var previous:Int= -1;
+ loop{
+  branch when{next>=siblings->length()=>{
+   branch when{previous<0=>{break unit;},else=>unit};
+   let frame:Frame=item<Frame>(frames,previous);previous=frame->parentIndex;siblings=frame->siblings;next=frame->next;continue;
+  },else=>unit};
+  let current:Pending=item<Pending>(siblings,next);next=next+1;
+  branch when{directory(current->info->kind)=>{
+   frames=frames->append(Frame{siblings:siblings,next:next,parentIndex:previous});previous=frames->length()-1;
+   siblings=try childrenOf(current,manifest);next=0;continue;
+  },else=>unit};
+  var position:Int=0;
+  loop over(identities as seen:FileIdentity){
+   branch when{seen==current->info->identity=>{
+    let first:String=branch when{position==0=>"mognitio.toml",else=>"src/"+item<Pending>(files,position-1)->relative};
+    return Result<Inventory,InputError>::Err(failure(2,"src/"+current->relative,"io","duplicate physical input: "+escapePath(first)));
+   },else=>unit};position=position+1;
+  };
+  files=files->append(current);identities=identities->append(current->info->identity);
+ };
+ Result<Inventory,InputError>::Ok(Inventory{files:files,identities:identities})
+};
+let invalid:Function(String,Span,String):InputError=function(path:String,span:Span,message:String):InputError{
+ InputError{status:2,path:path,diagnostic:problem("manifest",span,message),positionKnown:true,operation:"",kind:"",ioPhase:""}
+};
+// Bucket keys are hints only. Compare complete decoded names on every hit.
+type Pin=product{relative:String;owner:String;version:String;file:FilePin;next:Int;};
+type Matches=product{pins:List<Pin>;indices:List<Int>;};
+let bucket:Function(String):Int=function(path:String):Int{
+ let suffix:String=branch when{path->length()>32=>cut(path,path->length()-32,path->length()),else=>path};
+ var key:Int=path->length();loop over(suffix->scalars() as c:String){key=(key*131+code(c)+1)%16777216;};key
+};
+let find:Function(Map,Int):Int=function(table:Map,key:Int):Int{
+ branch on get(table,key){Result<Int,Diagnostic>::Ok(value:Int)=>value,Result<Int,Diagnostic>::Err(error:Diagnostic)=>panic{"project bucket key"}}
+};
+let save:Function(Map,Int,Int):Map=function(table:Map,key:Int,index:Int):Map{
+ branch on put(table,key,index){Result<Map,Diagnostic>::Ok(value:Map)=>value,Result<Map,Diagnostic>::Err(error:Diagnostic)=>panic{"project bucket update"}}
+};
+let matchFiles:Function(String,Manifest,List<Pending>):Result<Matches,InputError>=function(path:String,manifest:Manifest,files:List<Pending>):Result<Matches,InputError>{
+ var pins:List<Pin>=List<Pin>[];var heads:Map=create();var found:Map=create();var indices:List<Int>=List<Int>[];
+ loop over(manifest->dependencies as dep:Dependency){
+  loop over(dep->files as file:FilePin){
+   let relative:String="Deps/"+dep->id+"/"+file->path;let key:Int=bucket(relative);
+   pins=pins->append(Pin{relative:relative,owner:dep->id,version:dep->version,file:file,next:find(heads,key)});
+   heads=save(heads,key,pins->length()-1);
+  };
+ };
+ var extra:String="";var where:Span=manifest->dependenciesSpan;
+ loop over(files as source:Pending){
+  let relative:String=source->relative;var index:Int= -1;
+  branch when{pins->length()>0&&starts(relative,"Deps/")=>{
+   index=find(heads,bucket(relative));
+   loop while(index>=0){
+    let candidate:Pin=item<Pin>(pins,index);
+    branch when{candidate->relative==relative=>{break;},else=>{index=candidate->next;}};
+   };
+   branch when{index>=0=>{found=save(found,index,1);},extra==""=>{
+    extra="unlisted dependency source: "+escapePath("src/"+relative);
+    loop over(manifest->dependencies as dep:Dependency){branch when{starts(relative,"Deps/"+dep->id+"/")=>{where=dep->filesSpan;break;},else=>unit};};
+   },else=>unit};
+  },else=>unit};indices=indices->append(index);
+ };
+ var cursor:Int=0;loop over(pins as pin:Pin){
+  branch when{find(found,cursor)<0=>{
+   let detail:String="missing dependency source: "+escapePath("src/"+pin->relative)+branch when{extra==""=>"",else=>"; "+extra};
+   return Result<Matches,InputError>::Err(invalid(path,pin->file->keySpan,detail));
+  },else=>unit};cursor=cursor+1;
+ };
+ branch when{extra!=""=>{return Result<Matches,InputError>::Err(invalid(path,where,extra));},else=>unit};
+ Result<Matches,InputError>::Ok(Matches{pins:pins,indices:indices})
+};
+let stable:Function(String,FileIdentity):Result<Unit,InputError>=function(path:String,identity:FileIdentity):Result<Unit,InputError>{
+ let info:PathInfo=try inspect(path);
+ branch when{!regular(info->kind)||info->identity!=identity=>Result<Unit,InputError>::Err(failure(2,path,"io","input changed during collection")),
+  else=>Result<Unit,InputError>::Ok(unit)}
+};
 public let single:Function(String):Result<ProjectInput,InputError>=function(path:String):Result<ProjectInput,InputError>{
  let text:String=try read(path,false);
- Result<ProjectInput,InputError>::Ok(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,
- sources:List<SourceUnit>[SourceUnit{path:path,displayPath:path,relativePath:path,expectedNamespace:"",text:text}]})
+ Result<ProjectInput,InputError>::Ok(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,
+ sources:List<SourceUnit>[SourceUnit{owner:"",path:path,displayPath:path,relativePath:path,expectedNamespace:"",text:text}]})
 };
 let load:Function(String,Bool):Result<ProjectInput,InputError>=function(path:String,requireEntry:Bool):Result<ProjectInput,InputError>{
  let manifestInfo:PathInfo=try inspect(path);
@@ -60,45 +191,36 @@ let load:Function(String,Bool):Result<ProjectInput,InputError>=function(path:Str
  Result<Manifest,Diagnostic>::Err(error:Diagnostic)=>{return Result<ProjectInput,InputError>::Err(InputError{status:branch when{error->phase=="internal"=>3,else=>2},path:path,diagnostic:error,positionKnown:true,operation:"",kind:"",ioPhase:""});}};
  let src:String=try join(parent(path),"src");let srcInfo:PathInfo=try inspect(src);
  branch when{!directory(srcInfo->kind)=>{return Result<ProjectInput,InputError>::Err(failure(2,src,"io","src must be a directory without a symlink"));},else=>unit};
- var pending:List<Pending>=List<Pending>[Pending{path:src,relative:"",nameSpace:manifest->root,valid:true,info:srcInfo,order:0,name:""}];
- var identities:List<FileIdentity>=List<FileIdentity>[manifestInfo->identity];var sources:List<SourceUnit>=List<SourceUnit>[];
- var entry:Int= -1;
- loop while(pending->length()>0){
-  let current:Pending=branch on pending->at(0){Result<Pending,IndexError>::Ok(value:Pending)=>value,Result<Pending,IndexError>::Err(error:IndexError)=>panic{"pending worklist invariant"}};
-  var remaining:List<Pending>=List<Pending>[];var first:Bool=true;
-  loop over(pending as value:Pending){branch when{first=>{first=false;},else=>{remaining=remaining->append(value);}};};pending=remaining;
-  branch when{directory(current->info->kind)=>{
-   let entries:List<DirectoryEntry>=branch on readDirectory(current->path){Result<List<DirectoryEntry>,IoError>::Ok(value:List<DirectoryEntry>)=>value,
-    Result<List<DirectoryEntry>,IoError>::Err(error:IoError)=>{return Result<ProjectInput,InputError>::Err(fromIo(error));}};
-   var children:List<Pending>=List<Pending>[];var order:Int=0;
-   loop over(entries as item:DirectoryEntry){
-    let childPath:String=try join(current->path,item->name);
-    branch when{symlink(item->kind)=>{return Result<ProjectInput,InputError>::Err(failure(2,childPath,"io","symlink input is forbidden"));},else=>unit};
-    let info:PathInfo=try inspect(childPath);
-    branch when{symlink(info->kind)=>{return Result<ProjectInput,InputError>::Err(failure(2,childPath,"io","symlink input is forbidden"));},else=>unit};
-    let relative:String=branch when{current->relative==""=>item->name,else=>current->relative+"/"+item->name};
-    let isDirectory:Bool=directory(info->kind);
-    let child:Pending=Pending{path:childPath,relative:relative,nameSpace:current->nameSpace+branch when{isDirectory=>"\\"+item->name,else=>""},
-     valid:current->valid&&(!isDirectory||identifier(item->name)),info:info,order:order,name:item->name};
-    var sorted:List<Pending>=List<Pending>[];var inserted:Bool=false;
-    loop over(children as previous:Pending){branch when{!inserted&&before(child,previous)=>{sorted=sorted->append(child);inserted=true;},else=>unit};sorted=sorted->append(previous);};
-    branch when{!inserted=>{sorted=sorted->append(child);},else=>unit};children=sorted;order=order+1;
-   };
-   loop over(pending as rest:Pending){children=children->append(rest);};pending=children;
-  },ends(current->relative,".mgn")=>{
-   branch when{!regular(current->info->kind)=>{return Result<ProjectInput,InputError>::Err(failure(2,current->path,"io","source must be a regular file"));},
-    !current->valid=>{return Result<ProjectInput,InputError>::Err(failure(2,current->path,"io","Invalid namespace directory"));},else=>unit};
-   loop over(identities as seen:FileIdentity){branch when{seen==current->info->identity=>{return Result<ProjectInput,InputError>::Err(failure(2,current->path,"io","duplicate physical input"));},else=>unit};};
-   identities=identities->append(current->info->identity);
-   let source:String=try read(current->path,false);
-   branch when{current->relative==manifest->name+".mgn"=>{entry=sources->length();},else=>unit};
-   sources=sources->append(SourceUnit{path:current->path,displayPath:"src/"+current->relative,relativePath:current->relative,expectedNamespace:current->nameSpace,text:source});
-  },else=>unit};
+ try stable(path,manifestInfo->identity);
+ let root:Pending=Pending{path:src,relative:"",nameSpace:manifest->root,valid:true,info:srcInfo,order:0,name:""};
+ let inventory:Inventory=try enumerate(root,manifest,manifestInfo->identity);
+ let matches:Matches=try matchFiles(path,manifest,inventory->files);
+ var sources:List<SourceUnit>=List<SourceUnit>[];var entry:Int= -1;
+ // Adjacent files may have identical contents. Reuse only after full
+ // string equality on the text just read, and compare every pin separately.
+ var lastText:String="";var lastDigest:String="";
+ loop over(inventory->files as current:Pending){
+  let display:String="src/"+current->relative;
+  branch when{!current->valid=>{return Result<ProjectInput,InputError>::Err(failure(2,display,"io","Invalid namespace directory"));},else=>unit};
+  try stable(current->path,current->info->identity);
+  let source:String=branch on read(current->path,false){
+   Result<String,InputError>::Ok(value:String)=>value,
+   Result<String,InputError>::Err(error:InputError)=>{return Result<ProjectInput,InputError>::Err(InputError{
+    status:error->status,path:display,diagnostic:error->diagnostic,positionKnown:error->positionKnown,operation:error->operation,kind:error->kind,ioPhase:error->ioPhase});}};
+  try stable(current->path,current->info->identity);
+  let index:Int=item<Int>(matches->indices,sources->length());var owner:String="";
+  branch when{index>=0=>{
+   let pin:Pin=item<Pin>(matches->pins,index);owner=pin->owner;
+   branch when{lastDigest==""||source!=lastText=>{lastText=source;lastDigest=digest(source);},else=>unit};
+   branch when{lastDigest!=pin->file->digest=>{
+    return Result<ProjectInput,InputError>::Err(invalid(path,pin->file->valueSpan,"SHA-256 mismatch for "+owner+" "+pin->version+" "+escapePath(display)));
+   },else=>unit};
+  },current->relative==manifest->name+".mgn"=>{entry=sources->length();},else=>unit};
+  sources=sources->append(SourceUnit{owner:owner,path:current->path,displayPath:display,relativePath:current->relative,expectedNamespace:current->nameSpace,text:source});
  };
- branch when{requireEntry&&entry<0=>{return Result<ProjectInput,InputError>::Err(InputError{status:2,path:path,diagnostic:Diagnostic{related:List<Related>[],phase:"manifest",span:manifest->nameSpan,message:"entry source is missing"},positionKnown:true,operation:"",kind:"",ioPhase:""});},else=>unit};
- Result<ProjectInput,InputError>::Ok(ProjectInput{manifestPath:path,manifestText:manifestText,rootNamespace:manifest->root,entry:entry,sources:sources})
+ branch when{requireEntry&&entry<0=>{return Result<ProjectInput,InputError>::Err(invalid(path,manifest->nameSpan,"entry source is missing"));},else=>unit};
+ Result<ProjectInput,InputError>::Ok(ProjectInput{name:manifest->name,identities:inventory->identities,manifestPath:path,manifestText:manifestText,rootNamespace:manifest->root,entry:entry,sources:sources})
 };
-
 public let project:Function(String):Result<ProjectInput,InputError>=function(path:String):Result<ProjectInput,InputError>{
  load(path,true)
 };

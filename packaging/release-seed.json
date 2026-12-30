@@ -1,10 +1,10 @@
 {
   "schema": 2,
-  "candidate": "2.0.1",
-  "version": "2.0.0",
-  "build": "59091b197849eebb8ea88411e39539da142dd4bc822da147a54b14d9c6cf0576",
-  "manifestSha256": "92ae2ea7f1a54e512ceb907fdb2e8249039773f91a5c50c2fd7a3d9268a0defc",
-  "signatureSha256": "482470bf1fa605baacfd52415909e7c954f193847a9fda549203e7554d146f10",
+  "candidate": "2.1.0",
+  "version": "2.0.1",
+  "build": "0527dbce97d093f3f83d67f8ce6730a9b24edfedc53f3d1f8b41e7802b90ec6a",
+  "manifestSha256": "b4768d0a7e362bbab25c95930b06a6812aeea874447bef0d0637f3e0f17b823a",
+  "signatureSha256": "ecf5b412824f11aa099aa2eec486513c10c97edfd05c5b25fcef3b3f77d74072",
   "compilerMode": 493,
   "adapter": {
     "size": 226080,
@@ -13,21 +13,21 @@
   },
   "receipt": {
     "schema": 1,
-    "bytes": 28399072,
-    "sha256": "fb55b282c5098432c647c61cb73142e7ddcf335b6441a2841cecea6cdd9187c9",
-    "manifestSha256": "6d281b5c4a42298fdc2f3dfd445cffcc9e1b28bf8d5eeaf76574f7b4e0ece812",
-    "sourceCommit": "c26b6202d94a731411ec36f8e0f31f1c588d0d1c"
+    "bytes": 28720488,
+    "sha256": "bafd7315af0d82bd8751bf047ba8f55d51f238e23cc20f173a960f39b628e164",
+    "manifestSha256": "f9603190ff62f1382a10d6a937a5ac10998edcc7dcf8928e2ca368d642c07986",
+    "sourceCommit": "d0cd4ebe4114ca2ccef4323704dc44b4d981be64"
   },
   "artifacts": [
     {
-      "filename": "mognitio-2.0.0-linux-amd64.tar.gz",
-      "sha256": "6248c454fe66e2473726fc8cdea17a41b33347808dadf29f2409a33f8f062adc",
-      "size": 5000079
+      "filename": "mognitio-2.0.1-linux-amd64.tar.gz",
+      "sha256": "aa28b5af757385664419f6e2e80b45dcca6828af370fe6718a4549d5bd783c8f",
+      "size": 5023731
     },
     {
-      "filename": "mognitio_2.0.0-1_amd64.deb",
-      "sha256": "2d0a167688f018edfbfe106e751ca8b94de5b2a58d5914b19b0236d63afbc564",
-      "size": 1918520
+      "filename": "mognitio_2.0.1-1_amd64.deb",
+      "sha256": "c475a3312b1c6734dabfe77a95d6963d3a27416d7a32cae607ba8c31a9520e0b",
+      "size": 1926800
     }
   ]
 }

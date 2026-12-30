@@ -107,7 +107,7 @@ def verify_payload(payload, *, reference=None):
         raise ValueError("Wrong payload target")
     if version_tuple(identity["version"])[:3] >= (1, 9, 0) and identity.get("schema") != 2:
         raise ValueError("Mognitio 1.9 and later require a native payload")
-    if identity["version"] in ("2.0.0", "2.0.1"):
+    if identity["version"] in ("2.0.0", "2.0.1", "2.1.0"):
         if (identity["inputs"].get("mode") != "release" or identity["inputs"].get("dirty") is not False
                 or identity["inputs"].get("baseVersion") != identity["version"]):
             raise ValueError("Invalid formal release identity")
@@ -316,7 +316,7 @@ def check_state(prefix, state):
         target = "lib/mognitio/versions/" + build
         if "payload.json" not in names or "identity.json" not in names:
             raise ValueError("Missing ownership of payload metadata: " + target)
-        if state["schema"] == 2 or target in directories or (build == state["build"] and state["version"] in ("2.0.0", "2.0.1")):
+        if state["schema"] == 2 or target in directories or (build == state["build"] and state["version"] in ("2.0.0", "2.0.1", "2.1.0")):
             if any(str(Path(target) / parent) not in directories for name in names for parent in Path(name).parents):
                 raise ValueError("Missing parent directory ownership: " + target)
 

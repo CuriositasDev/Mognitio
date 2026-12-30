@@ -1,5 +1,6 @@
 namespace Mgnc;
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,lookup};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\WholePipeline\{prepare};
@@ -16,8 +17,8 @@ let reject:Function(Result<Unit,Diagnostic>,String):Result<Unit,Diagnostic>=func
  let span:Span=Span{start:0,end:0,line:1,column:1};branch on result{Result<Unit,Diagnostic>::Ok(value:Unit)=>{try require(false,span,"accepted numeric Result mutation");},Result<Unit,Diagnostic>::Err(error:Diagnostic)=>{try require(error->phase=="internal"&&error->message=="whole IR: "+message,span,"wrong numeric Result detector: "+error->message);discard writeStdout("V170_NUMERIC_RESULT_MUTANT "+message+"\n");}};Result<Unit,Diagnostic>::Ok(unit)
 };
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
- let span:Span=Span{start:0,end:0,line:1,column:1};let input:SourceUnit=SourceUnit{path:"numeric-results.mgn",displayPath:"numeric-results.mgn",relativePath:"numeric-results.mgn",expectedNamespace:"",text:"namespace App;use Std\\Numeric\\{Unsigned,IntegerConversionError};let main:Function(List<String>):Int=function(args:List<String>):Int{discard Int<64,Unsigned>{18446744073709551615}->convertTo<Int>();0};"};
- let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
+ let span:Span=Span{start:0,end:0,line:1,column:1};let input:SourceUnit=SourceUnit{owner:"",path:"numeric-results.mgn",displayPath:"numeric-results.mgn",relativePath:"numeric-results.mgn",expectedNamespace:"",text:"namespace App;use Std\\Numeric\\{Unsigned,IntegerConversionError};let main:Function(List<String>):Int=function(args:List<String>):Int{discard Int<64,Unsigned>{18446744073709551615}->convertTo<Int>();0};"};
+ let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
  let plan:Native=try prepare(semantic);let code:Code=flush(try emit(plan));try machine(plan,code);let entries:List<Helper>=registry(List<Int>[]);var mode:Int=0;
  loop while(mode<2){var changed:List<Helper>=List<Helper>[];loop over(entries as item:Helper){branch when{item->id==68=>{let arguments:List<Int>=branch when{mode==1=>List<Int>[0,0,0,0,0,3,0],else=>item->arguments};changed=changed->append(Helper{id:item->id,stack:branch when{mode==0=>false,else=>item->stack},arguments:arguments,result:item->result,managedAllocation:item->managedAllocation,mayFail:item->mayFail,terminal:item->terminal,clobbers:item->clobbers,dependencies:item->dependencies,roots:item->roots});},else=>{changed=changed->append(item);}};};try reject(helpers(changed,code),branch when{mode==0=>"numeric Result helper signature",else=>"numeric Result helper argument kinds"});mode=mode+1;};
  var root:Int= -1;var call:Int= -1;var result:Int= -1;var error:Int= -1;var fields:Int= -1;var ordinal:Int=0;

@@ -1,0 +1,20 @@
+namespace Mgnc\SuiteSites;
+use Mgnc\Data\{Diagnostic,lookup};
+use Mgnc\WholeNativeData\{Native};
+use Mgnc\WholeIR\{Body,Operation};
+use Mgnc\WholeEffects\{allocating};
+use Mgnc\WholeChecks\{slotType};
+use Mgnc\TypeData\{Type};
+use Mgnc\NumericShape\{Scalar,read};
+use Mgnc\Tables\{atList};
+public let mask:Function(Native,Body,Operation):Result<Int,Diagnostic>=function(plan:Native,body:Body,op:Operation):Result<Int,Diagnostic>{
+ branch when{op->unavailable->length()>0||op->code=="template"||op->code=="dispatch"=>{return Result<Int,Diagnostic>::Ok(0);},else=>unit};
+ var result:Int=branch when{try allocating(plan->concrete->types,body,op)=>512,else=>0};let name:String=op->code;
+ branch when{name=="call"||name=="field-call"=>{return Result<Int,Diagnostic>::Ok(1920);},else=>unit};
+ branch when{op->inputs->length()>0=>{
+  let shape:Type=try lookup<Type>(plan->concrete->types->types,try slotType(body,try atList<Int>(op->inputs,0)));
+  branch when{shape->kind==1&&(name=="div"||name=="rem")=>{result=result+16;},shape->kind==23&&(name=="neg"||name=="add"||name=="sub"||name=="mul"||name=="div"||name=="rem")=>{
+   branch when{name=="div"||name=="rem"=>{result=result+16;let scalar:Scalar=try read(plan->concrete->types,try slotType(body,try atList<Int>(op->inputs,0)),op->origin->span);branch when{name=="div"&&scalar->signed=>{result=result+8;},else=>unit};},else=>{result=result+8;}};
+  },shape->kind==3&&(name=="add"||name=="method:slice"||name=="method:scalars")||name=="method:join"=>{result=result+128;},shape->kind==10&&name=="method:append"=>{result=result+256;},shape->kind==25&&(name=="method:concat"||name=="method:append")=>{result=result+1024;},else=>unit};
+ },else=>unit};Result<Int,Diagnostic>::Ok(result)
+};

@@ -1,21 +1,23 @@
 namespace Mgnc\SuitePlan;
 use Mgnc\Data\{Paged,Diagnostic,empty,push,lookup,Span};
 use Mgnc\TestPlan\{TestCase};
-use Mgnc\WholeNativeData\{Native,Literal,Global};
+use Mgnc\WholeNativeData\{Native,Literal,Global,Procedure};
 use Mgnc\WholeEntryPlan\{Initialization,forModule};
 use Mgnc\WholeNativeCheck\{verifyInitialization};
 use Mgnc\WholeChecks\{require};
-use Mgnc\WholeIR\{Block,Origin};
+use Mgnc\WholeIR\{Block,Origin,Operation};
 use Mgnc\WholeConcrete\{Instance};
 use Mgnc\IntMap\{Map,create,get,put};
 use Mgnc\WitnessSyntax\{extent};
 use Mgnc\Tables\{atList};
 use Mgnc\SemanticData\{Declaration,Attribute,Module};
+use Mgnc\SemanticValues\{State,Node};
+use Mgnc\SuiteSites\{mask};
 public type Entry=product{test:TestCase;span:Span;cell:Int;init:Initialization;};
-public type Site=product{label:Int;origin:Origin;};
-public type Suite=product{entries:Paged<Entry>;sites:Paged<Site>;byLabel:Map;};
+public type Site=product{label:Int;kindMask:Int;origin:Origin;displaySpan:Span;};
+public type Suite=product{entries:Paged<Entry>;sites:Paged<Site>;byLabel:Map;state:State;};
 public type Mode=sum{Ordinary;Application;Testing(Suite);};
-public let build:Function(Native,Paged<TestCase>):Result<Suite,Diagnostic>=function(plan:Native,cases:Paged<TestCase>):Result<Suite,Diagnostic>{
+public let build:Function(Native,Paged<TestCase>,State):Result<Suite,Diagnostic>=function(plan:Native,cases:Paged<TestCase>,state:State):Result<Suite,Diagnostic>{
  var entries:Paged<Entry>=empty<Entry>();var byLabel:Map=create();var sites:Paged<Site>=empty<Site>();
  var inits:Paged<Initialization>=empty<Initialization>();var selected:Map=create();
  let span:Span=Span{start:0,end:0,line:1,column:1};
@@ -34,13 +36,22 @@ public let build:Function(Native,Paged<TestCase>):Result<Suite,Diagnostic>=funct
   let declarationSpan:Span=Span{start:first->start,end:last->end,line:first->line,column:first->column};
   entries=push<Entry>(entries,Entry{test:test,span:declarationSpan,cell:cell,init:try lookup<Initialization>(inits,index)});
  };};
- loop over(plan->literals->pages->append(plan->literals->tail) as page:List<Literal>){loop over(page as literal:Literal){
-  branch when{literal->instance>=0&&literal->operation== -1=>{
-   let instance:Instance=try lookup<Instance>(plan->concrete->instances,literal->instance);
-   let block:Block=try lookup<Block>(instance->body->blocks,literal->block);
-   try require(block->terminator->code=="assertion"&&(try get(byLabel,literal->label))<0,span,"assertion site identity");
-   byLabel=try put(byLabel,literal->label,sites->count);sites=push<Site>(sites,Site{label:literal->label,origin:block->terminator->origin});
-  },else=>unit};
+ var owner:Int=0;
+ loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
+  let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);var blockId:Int=0;
+  loop over(instance->body->blocks->pages->append(instance->body->blocks->tail) as blocks:List<Block>){loop over(blocks as block:Block){
+   let labels:List<Int>=try lookup<List<Int>>(procedure->operationLabels,blockId);var operationId:Int=0;
+   loop over(block->operations as op:Operation){let kindMask:Int=try mask(plan,instance->body,op);
+    branch when{kindMask>0=>{let label:Int=try atList<Int>(labels,operationId);let node:Node=try lookup<Node>(state->nodes,op->origin->node);
+     try require((try get(byLabel,label))<0,span,"duplicate operation failure site");byLabel=try put(byLabel,label,sites->count);
+     sites=push<Site>(sites,Site{label:label,kindMask:kindMask,origin:op->origin,displaySpan:node->extent});
+    },else=>unit};operationId=operationId+1;
+   };
+   let name:String=block->terminator->code;branch when{name=="assertion"||name=="panic"=>{
+    let label:Int=try lookup<Int>(procedure->terminatorLabels,blockId);try require((try get(byLabel,label))<0,span,"duplicate terminal failure site");
+    byLabel=try put(byLabel,label,sites->count);sites=push<Site>(sites,Site{label:label,kindMask:branch when{name=="assertion"=>2,else=>4},origin:block->terminator->origin,displaySpan:block->terminator->origin->span});
+   },else=>unit};blockId=blockId+1;
+  };};owner=owner+1;
  };};
- Result<Suite,Diagnostic>::Ok(Suite{entries:entries,byLabel:byLabel,sites:sites})
+ Result<Suite,Diagnostic>::Ok(Suite{entries:entries,byLabel:byLabel,sites:sites,state:state})
 };

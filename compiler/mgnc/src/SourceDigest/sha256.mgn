@@ -1,0 +1,94 @@
+namespace Mgnc\SourceDigest;
+use Std\Numeric\{Bits,Unsigned,BitShiftError,IntegerConversionError};
+use Mgnc\TextUtil\{code,at};
+use Mgnc\WholeUnicode\{number};
+use Mgnc\Utf8\{appendScalar};
+
+// SHA-256 words are unsigned. Only sums reduced modulo 2^32 are narrowed.
+let modulus:Int=4294967296;
+let initial:List<Int>=List<Int>[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225];
+let constants:List<Int>=List<Int>[
+ 1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,
+ 3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,
+ 3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,
+ 2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,
+ 666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,
+ 2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,
+ 430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,
+ 1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
+let item:Function(List<Int>,Int):Int=function(values:List<Int>,index:Int):Int{
+ branch on values->at(index){Result<Int,IndexError>::Ok(value:Int)=>value,Result<Int,IndexError>::Err(error:IndexError)=>panic{"SHA-256 word index"}}
+};
+let bits:Function(Int):Bits<32>=function(n:Int):Bits<32>{
+ branch on n->convertTo<Int<32,Unsigned>>(){
+  Result<Int<32,Unsigned>,IntegerConversionError>::Ok(value:Int<32,Unsigned>)=>value->toBits(),
+  Result<Int<32,Unsigned>,IntegerConversionError>::Err(error:IntegerConversionError)=>panic{"SHA-256 word range"}}
+};
+let integer:Function(Bits<32>):Int=function(x:Bits<32>):Int{
+ branch on x->asInteger<Unsigned>()->convertTo<Int>(){
+  Result<Int,IntegerConversionError>::Ok(value:Int)=>value,
+  Result<Int,IntegerConversionError>::Err(error:IntegerConversionError)=>panic{"SHA-256 widening"}}
+};
+let right:Function(Bits<32>,Int):Bits<32>=function(x:Bits<32>,n:Int):Bits<32>{
+ branch on x->shiftRight(n){Result<Bits<32>,BitShiftError>::Ok(value:Bits<32>)=>value,
+  Result<Bits<32>,BitShiftError>::Err(error:BitShiftError)=>panic{"SHA-256 shift"}}
+};
+let rotate:Function(Bits<32>,Int):Bits<32>=function(x:Bits<32>,n:Int):Bits<32>{
+ let left:Bits<32>=branch on x->shiftLeft(32-n){Result<Bits<32>,BitShiftError>::Ok(value:Bits<32>)=>value,
+  Result<Bits<32>,BitShiftError>::Err(error:BitShiftError)=>panic{"SHA-256 rotation"}};
+ left->or(right(x,n))
+};
+let compress:Function(List<Int>,List<Int>):List<Int>=function(state:List<Int>,block:List<Int>):List<Int>{
+ var words:List<Int>=List<Int>[];var i:Int=0;
+ loop while(i<64){
+  words=words->append(item(block,i)*16777216+item(block,i+1)*65536+item(block,i+2)*256+item(block,i+3));i=i+4;
+ };
+ i=16;
+ loop while(i<64){
+  let x:Bits<32>=bits(item(words,i-15));let y:Bits<32>=bits(item(words,i-2));
+  let low:Int=integer(rotate(x,7)->xor(rotate(x,18))->xor(right(x,3)));
+  let high:Int=integer(rotate(y,17)->xor(rotate(y,19))->xor(right(y,10)));
+  words=words->append((item(words,i-16)+low+item(words,i-7)+high)%modulus);i=i+1;
+ };
+ var a:Bits<32>=bits(item(state,0));var b:Bits<32>=bits(item(state,1));var c:Bits<32>=bits(item(state,2));var d:Bits<32>=bits(item(state,3));
+ var e:Bits<32>=bits(item(state,4));var f:Bits<32>=bits(item(state,5));var g:Bits<32>=bits(item(state,6));var h:Bits<32>=bits(item(state,7));
+ i=0;
+ loop while(i<64){
+  let sigma1:Bits<32>=rotate(e,6)->xor(rotate(e,11))->xor(rotate(e,25));
+  let choose:Bits<32>=e->and(f)->xor(e->not()->and(g));
+  let t1:Int=integer(h)+integer(sigma1)+integer(choose)+item(constants,i)+item(words,i);
+  let sigma0:Bits<32>=rotate(a,2)->xor(rotate(a,13))->xor(rotate(a,22));
+  let majority:Bits<32>=a->and(b)->xor(a->and(c))->xor(b->and(c));
+  let t2:Int=integer(sigma0)+integer(majority);
+  h=g;g=f;f=e;e=bits((integer(d)+t1)%modulus);d=c;c=b;b=a;a=bits((t1+t2)%modulus);i=i+1;
+ };
+ List<Int>[(item(state,0)+integer(a))%modulus,(item(state,1)+integer(b))%modulus,
+  (item(state,2)+integer(c))%modulus,(item(state,3)+integer(d))%modulus,
+  (item(state,4)+integer(e))%modulus,(item(state,5)+integer(f))%modulus,
+  (item(state,6)+integer(g))%modulus,(item(state,7)+integer(h))%modulus]
+};
+public let digest:Function(String):String=function(text:String):String{
+ var state:List<Int>=initial;var block:List<Int>=List<Int>[];var count:Int=0;
+ loop over(text->scalars() as scalar:String){
+  let plain:Int=code(scalar);
+  branch when{plain>=0=>{block=block->append(plain);},else=>{block=appendScalar(block,number(scalar));}};
+  branch when{block->length()>=64=>{
+   state=compress(state,block);count=count+64;
+   var tail:List<Int>=List<Int>[];var i:Int=64;
+   loop while(i<block->length()){tail=tail->append(item(block,i));i=i+1;};block=tail;
+  },else=>unit};
+ };
+ let length:Int=(count+block->length())*8;
+ block=block->append(128);
+ branch when{block->length()>56=>{
+  loop while(block->length()<64){block=block->append(0);};state=compress(state,block);block=List<Int>[];
+ },else=>unit};
+ loop while(block->length()<56){block=block->append(0);};
+ var place:Int=72057594037927936;
+ loop while(place>0){block=block->append((length/place)%256);place=place/256;};
+ state=compress(state,block);
+ let hex:List<String>="0123456789abcdef"->scalars();var result:String="";
+ loop over(state as word:Int){
+  place=268435456;loop while(place>0){result=result+at(hex,(word/place)%16);place=place/16;};
+ };result
+};

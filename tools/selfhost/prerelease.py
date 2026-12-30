@@ -30,7 +30,7 @@ def qualified_producer(seed, mode):
     if (file_info(seed / "payload.json")["sha256"] != receipt["manifestSha256"]
             or file_info(seed / COMPILER) != dict(mode=0o755, size=receipt["bytes"], sha256=receipt["sha256"])):
         raise ValueError("Unexpected bootstrap payload")
-    if mode == "release" and (lock["version"] != "2.0.0" or lock["candidate"] != "2.0.1"
+    if mode == "release" and (lock["version"] != "2.0.1" or lock["candidate"] != "2.1.0"
             or lock["schema"] != 2
             or lock["compilerMode"] != 0o755 or file_info(seed / HOST) != lock["adapter"]):
         raise ValueError("Invalid release producer or host adapter")
@@ -216,7 +216,7 @@ def build(seed, graph, destination, mode, isolate, *, series=None, verification=
         check_generation_paths(graph, destination)
     if mode == "release":
         if series not in ("E1", "E2") or verification is None:
-            raise ValueError("Release generation requires a series and the signed 2.0.0 manifest")
+            raise ValueError("Release generation requires a series and the signed 2.0.1 manifest")
         check_verification(verification)
         verify_producer_archive(seed, verification)
     elif series is not None or verification is not None:
@@ -343,12 +343,12 @@ def check_verification(path):
     """Authenticate the pinned published producer using the repository's public trust."""
     lock = json.loads((ROOT / "packaging/release-seed.json").read_bytes())
     signature = path.with_suffix(".json.asc")
-    if (path.name != "manifest.json" or lock["schema"] != 2 or lock["candidate"] != "2.0.1" or lock["version"] != "2.0.0"
-            or lock["build"] != "59091b197849eebb8ea88411e39539da142dd4bc822da147a54b14d9c6cf0576"
-            or lock["receipt"]["sourceCommit"] != "c26b6202d94a731411ec36f8e0f31f1c588d0d1c"
+    if (path.name != "manifest.json" or lock["schema"] != 2 or lock["candidate"] != "2.1.0" or lock["version"] != "2.0.1"
+            or lock["build"] != "0527dbce97d093f3f83d67f8ce6730a9b24edfedc53f3d1f8b41e7802b90ec6a"
+            or lock["receipt"]["sourceCommit"] != "d0cd4ebe4114ca2ccef4323704dc44b4d981be64"
             or file_info(path)["sha256"] != lock["manifestSha256"]
             or file_info(signature)["sha256"] != lock["signatureSha256"]):
-        raise ValueError("Expected the pinned signed formal 2.0.0 publication")
+        raise ValueError("Expected the pinned signed formal 2.0.1 publication")
     manifest = json.loads(path.read_bytes())
     identity = manifest["identity"]
     inputs = identity["inputs"]

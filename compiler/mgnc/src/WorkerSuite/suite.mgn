@@ -9,9 +9,9 @@ use Mgnc\TestPlan\{TestCase};
 use Mgnc\SuiteCompile\{Prepared,prepare,compile};
 use Mgnc\SuitePlan\{Site,Entry};
 use Mgnc\WholeOutput\{Snapshot,capture,verifyProfile};
-use Mgnc\WorkerWire\{send,header,record,diagnostic,rejected,prepareStage};
+use Mgnc\WorkerWire\{send,header,record,diagnostic,rejected,prepareStage,fileTable};
 public let suiteImage:Function(List<String>,State,Paged<TestCase>,ProjectInput):Int=function(fields:List<String>,state:State,cases:Paged<TestCase>,input:ProjectInput):Int{
- branch when{cases->count==0=>{return branch when{send(header(fields,"suite"))&&record(List<String>["","0","0"])=>0,else=>3};},else=>unit};
+ branch when{cases->count==0=>{return branch when{send(header(fields,"suite"))&&record(List<String>["","0","0","0"])=>0,else=>3};},else=>unit};
  let snapshot:Snapshot=branch on capture(input){Result<Snapshot,InputError>::Ok(value:Snapshot)=>value,Result<Snapshot,InputError>::Err(error:InputError)=>{return rejected(fields,error);}};
  let bundle:Prepared=branch on prepare(state,cases){Result<Prepared,InputError>::Ok(value:Prepared)=>value,Result<Prepared,InputError>::Err(error:InputError)=>{return rejected(fields,error);}};
  let stage:String=prepareStage(fields,input);branch when{stage==""=>{return 3;},else=>unit};
@@ -21,14 +21,16 @@ public let suiteImage:Function(List<String>,State,Paged<TestCase>,ProjectInput):
   return branch when{send(header(fields,"publication"))&&record(List<String>[stage,publicationMessage(error)])=>0,else=>3};
  }};
  let sites:Paged<Site>=bundle->suite->sites;
- branch when{!send(header(fields,"suite"))||!record(List<String>[stage,number(cases->count),number(sites->count)])=>{return 3;},else=>unit};
+ branch when{!send(header(fields,"suite"))||!record(List<String>[stage,number(cases->count),number(sites->count),number(input->sources->length())])=>{return 3;},else=>unit};
+ branch when{!fileTable(input)=>{return 3;},else=>unit};
  loop over(bundle->suite->entries->pages->append(bundle->suite->entries->tail) as page:List<Entry>){loop over(page as entry:Entry){
   let test:TestCase=entry->test;let span:Span=entry->span;
-  branch when{!record(List<String>[number(test->ordinal),test->path,test->nameSpace,test->name,number(span->start),number(span->end),number(span->line),number(span->column)])=>{return 3;},else=>unit};
+  branch when{!record(List<String>[number(test->ordinal),number(test->file),test->nameSpace,test->name,number(span->start),number(span->end),number(span->line),number(span->column)])=>{return 3;},else=>unit};
  };};
  loop over(sites->pages->append(sites->tail) as page:List<Site>){loop over(page as site:Site){
   let module:Module=branch on lookup<Module>(state->types->headers->modules,site->origin->file){Result<Module,Diagnostic>::Ok(value:Module)=>value,Result<Module,Diagnostic>::Err(error:Diagnostic)=>{return 3;}};
-  let span:Span=site->origin->span;
-  branch when{!record(List<String>[module->source->displayPath,number(span->start),number(span->end),number(span->line),number(span->column)])=>{return 3;},else=>unit};
+  branch when{module->standard||site->origin->file>=input->sources->length()=>{return 3;},else=>unit};
+  let span:Span=site->displaySpan;
+  branch when{!record(List<String>[number(site->kindMask),number(site->origin->file),number(span->start),number(span->end),number(span->line),number(span->column)])=>{return 3;},else=>unit};
  };};0
 };

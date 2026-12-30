@@ -1,5 +1,6 @@
 namespace Mgnc;
 use Mgnc\Data\{Paged,Span,Diagnostic,empty,push,lookup,number};
+use Std\Io\{FileIdentity};
 use Mgnc\InputData\{SourceUnit,ProjectInput,InputError};
 use Mgnc\Semantic\{SemanticProject,analyze};
 use Mgnc\WholeIR\{Project};
@@ -26,8 +27,8 @@ let literals:Function(Native,Paged<Literal>):Native=function(plan:Native,changed
 let constructors:Function(Native,Paged<Constructor>):Native=function(plan:Native,changed:Paged<Constructor>):Native{Native{abiRevision:plan->abiRevision,integers:plan->integers,dispatchTables:plan->dispatchTables,runtimeTypes:plan->runtimeTypes,concrete:plan->concrete,closures:plan->closures,layouts:plan->layouts,procedures:plan->procedures,literals:plan->literals,constructors:changed,globals:plan->globals,globalSymbols:plan->globalSymbols,globalDeclarations:plan->globalDeclarations,globalRoots:plan->globalRoots,initializers:plan->initializers,modules:plan->modules,moduleCount:plan->moduleCount,descriptors:plan->descriptors,variants:plan->variants,entryGlobal:plan->entryGlobal,nextLabel:plan->nextLabel}};
 let test:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic>{
  let span:Span=Span{start:0,end:0,line:1,column:1};
-let input:SourceUnit=SourceUnit{path:"input.mgn",displayPath:"input.mgn",relativePath:"input.mgn",expectedNamespace:"",text:"namespace App;use Std\\Io\\{writeStdout};type Pair=product{s:String;f:Function(Int):Int;};let text:String=\"hi日\";let main:Function(List<String>):Int=function(args:List<String>):Int{let base:Int=3;let p:Pair=Pair{s:text,f:function(x:Int):Int{base+x}};let list:List<String>=List<String>[p->s];discard writeStdout(list->join(\"\"));p->f(list->length())};"};
-let semantic:SemanticProject=branch on analyze(ProjectInput{manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
+let input:SourceUnit=SourceUnit{owner:"",path:"input.mgn",displayPath:"input.mgn",relativePath:"input.mgn",expectedNamespace:"",text:"namespace App;use Std\\Io\\{writeStdout};type Pair=product{s:String;f:Function(Int):Int;};let text:String=\"hi日\";let main:Function(List<String>):Int=function(args:List<String>):Int{let base:Int=3;let p:Pair=Pair{s:text,f:function(x:Int):Int{base+x}};let list:List<String>=List<String>[p->s];discard writeStdout(list->join(\"\"));p->f(list->length())};"};
+let semantic:SemanticProject=branch on analyze(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:List<SourceUnit>[input]}){Result<SemanticProject,InputError>::Ok(value:SemanticProject)=>value,Result<SemanticProject,InputError>::Err(error:InputError)=>{return Result<Unit,Diagnostic>::Err(error->diagnostic);}};
 let source:Project=try lower(semantic);let plan:Native=try prepare(semantic);try verifyPlan(semantic,source,plan);
 let code:Code=flush(try emit(plan));try verifyMachine(plan,code);
 let literal:Literal=try lookup<Literal>(plan->literals,0);

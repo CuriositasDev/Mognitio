@@ -57,7 +57,7 @@ let load:Function(String,Bool):Result<ProjectInput,InputError>=function(path:Str
  branch when{!regular(manifestInfo->kind)=>{return Result<ProjectInput,InputError>::Err(failure(2,path,"io","manifest must be a regular file without a symlink"));},else=>unit};
  let manifestText:String=try read(path,true);
  let manifest:Manifest=branch on parse(manifestText){Result<Manifest,Diagnostic>::Ok(value:Manifest)=>value,
- Result<Manifest,Diagnostic>::Err(error:Diagnostic)=>{return Result<ProjectInput,InputError>::Err(InputError{status:2,path:path,diagnostic:error,positionKnown:true,operation:"",kind:"",ioPhase:""});}};
+ Result<Manifest,Diagnostic>::Err(error:Diagnostic)=>{return Result<ProjectInput,InputError>::Err(InputError{status:branch when{error->phase=="internal"=>3,else=>2},path:path,diagnostic:error,positionKnown:true,operation:"",kind:"",ioPhase:""});}};
  let src:String=try join(parent(path),"src");let srcInfo:PathInfo=try inspect(src);
  branch when{!directory(srcInfo->kind)=>{return Result<ProjectInput,InputError>::Err(failure(2,src,"io","src must be a directory without a symlink"));},else=>unit};
  var pending:List<Pending>=List<Pending>[Pending{path:src,relative:"",nameSpace:manifest->root,valid:true,info:srcInfo,order:0,name:""}];

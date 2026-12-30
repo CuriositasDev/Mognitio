@@ -1,6 +1,7 @@
 namespace Mgnc\Manifest;
 use Mgnc\Data\{Diagnostic,Span,problem};
-use Mgnc\TextUtil\{at,code,scalar,letter,digit,position,projectName,nameSpace};
+use Mgnc\TextUtil\{at,code,letter,digit,position,projectName,nameSpace};
+use Mgnc\WholeUnicode\{fromCodePoint};
 public type Manifest=product{name:String;root:String;nameSpan:Span;};
 type TextRead=product{value:String;next:Int;};
 type KeyRead=product{parts:List<String>;next:Int;};
@@ -47,12 +48,17 @@ let quoted:Function(List<String>,Int,Bool):Result<TextRead,Diagnostic>=function(
    },else=>{
     index=index+1;
     branch when{escape=="u"||escape=="U"=>{
+     let startEscape:Int=index-2;
      let count:Int=branch when{escape=="u"=>4,else=>8};var value:Int=0;var part:Int=0;
-     loop while(part<count){let d:Int=hex(at(chars,index));branch when{d<0=>{return Result<TextRead,Diagnostic>::Err(bad(chars,index));},else=>unit};value=value*16+d;index=index+1;part=part+1;};
-     // Every admitted schema key and value is ASCII. A non-ASCII decoded value
-     // cannot satisfy this schema, even when it is a valid TOML scalar.
-     branch when{value>127=>{return Result<TextRead,Diagnostic>::Err(bad(chars,index));},else=>unit};
-     fragments=fragments->append(scalar(value));
+     loop while(part<count){
+      let d:Int=hex(at(chars,index));
+      branch when{d<0=>{return Result<TextRead,Diagnostic>::Err(bad(chars,startEscape));},else=>unit};
+      value=value*16+d;index=index+1;part=part+1;
+     };
+     branch when{value>1114111||(value>=55296&&value<=57343)=>{
+      return Result<TextRead,Diagnostic>::Err(bad(chars,startEscape));
+     },else=>unit};
+     fragments=fragments->append(try fromCodePoint(value));
     },escape=="b"=>{fragments=fragments->append("\u{8}");},escape=="t"=>{fragments=fragments->append("\t");},
     escape=="n"=>{fragments=fragments->append("\n");},escape=="f"=>{fragments=fragments->append("\u{c}");},
     escape=="r"=>{fragments=fragments->append("\r");},escape=="\""||escape=="\\"=>{fragments=fragments->append(escape);},

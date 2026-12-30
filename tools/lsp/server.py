@@ -162,7 +162,7 @@ class Server:
 
     def cancel_worker(self):
         if self.worker:
-            process, generation, started = self.worker
+            process = self.worker[0]
             # The coordinator starts the deadline before signaling; no worker ack is required.
             deadline = time.monotonic() + 1
             try:
@@ -290,7 +290,7 @@ class Server:
             else:
                 self.log("Invalid notification: " + str(error))
 
-    def start_worker(self, generation):
+    def start_worker(self, generation, deadline):
         command = [sys.executable, "-I", "-B", str(self.payload / "lsp/worker_exec.py"), str(os.getpid()),
                    str(self.payload / "runtime/sbcl"), "--core", str(self.payload / "runtime/mognitio.core"),
                    "--noinform", "--no-sysinit", "--no-userinit", "--mognitio-worker"]
@@ -323,8 +323,10 @@ class Server:
         for uri, reason in snapshot.get("unavailable", {}).items():
             self.notify("window/showMessage", {"type": 2, "message": reason + ": " + uri})
         generation = self.generation
-        process, cleanup = self.start_worker(generation)
-        self.worker = (process, generation, time.monotonic())
+        # Launch, communication and projection consume one generation budget.
+        deadline = time.monotonic() + 10
+        process, cleanup = self.start_worker(generation, deadline)
+        self.worker = (process, generation, deadline)
         body = (json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
 
         def communicate():
@@ -355,11 +357,11 @@ class Server:
                 raise RuntimeError("Worker cleanup deadline exceeded")
         self.readers = ()
 
-    def accept(self, result, started=None):
+    def accept(self, result, deadline=None):
         self.result = None
         self.token_job, self.token_cache = None, {}
         self.projection = (diagnostics_steps(self.snapshot, result), result, self.generation,
-                           (started if started is not None else time.monotonic()) + 10)
+                           deadline if deadline is not None else time.monotonic() + 10)
 
     def advance_projection(self):
         if self.projection is None:
@@ -440,19 +442,20 @@ class Server:
             elif now >= deadline:
                 process.kill()
                 raise RuntimeError("Worker cancellation deadline exceeded")
-        if self.worker and now - self.worker[2] >= 10:
+        if self.worker and now >= self.worker[2]:
+            deadline = self.worker[2]
             self.cancel_worker()
-            self.notify("window/showMessage", {"type": 2, "message": "Analysis time budget exceeded"})
-            self.accept({"diagnostics": [], "tokens": {}, "complete": False})
+            # Use the same expiry path and one notification for both stages.
+            self.accept({"diagnostics": [], "tokens": {}, "complete": False}, deadline)
         while not self.events.empty():
             process, generation, stdout, stderr = self.events.get()
             if generation != self.generation or self.worker is None or process is not self.worker[0]:
                 continue
-            started = self.worker[2]
+            deadline = self.worker[2]
             self.worker = None
             if process.returncode:
                 raise RuntimeError("Analysis worker failed")
-            self.accept(json.loads(stdout), started)
+            self.accept(json.loads(stdout), deadline)
         self.advance_projection()
         self.advance_tokens()
         self.memory.check()

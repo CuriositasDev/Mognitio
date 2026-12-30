@@ -297,22 +297,15 @@ def locations(files, ranges):
             for path, start, end in ranges}
 
 
-def diagnostics(reply, names, files):
+def diagnostics(reply, names, files, *, deadline=None):
     result = {"diagnostics": [], "complete": True, "tokens": {path: [] for path in files}}
-    project(reply, names, files, result, profile="diagnostics")
-    rows = sorted(result["diagnostics"], key=lambda d: (
-        d["path"], -1 if d["start"] is None else d["start"], d["end"], d["phase"], d["message"]))
-    if not rows and not result["complete"]:
+    project(reply, names, files, result, profile="diagnostics", deadline=deadline)
+    if not result["diagnostics"] and not result["complete"]:
         raise ToolError("analysis_failed")
-    selected, counts = [], defaultdict(int)
-    # Apply the per-source limit after ordering the retained diagnostics.
-    truncated = len(rows) > 2000
-    for row in rows:
+    truncated = result.get("truncated", False)
+    selected = []
+    for row in result["diagnostics"]:
         path = row["path"]
-        if counts[path] >= 200 or len(selected) >= 2000:
-            truncated = True
-            continue
-        counts[path] += 1
         span = (path, row["start"], row["end"]) if row["start"] is not None and path != MANIFEST else None
         selected.append((row, span))
     index = locations(files, [span for _, span in selected if span])
@@ -469,7 +462,7 @@ def analyze(compiler, build, name, args, snapshot, *, deadline):
     if "snapshot" in args and args["snapshot"] != snapshot.digest:
         raise ToolError("snapshot_changed")
     if name == "diagnostic.list":
-        return diagnostics(reply, names, files)
+        return diagnostics(reply, names, files, deadline=deadline)
     if reply.status != "analysis" or fields[0] != "checked":
         raise ToolError("analysis_incomplete")
     if name == "project.inspect":

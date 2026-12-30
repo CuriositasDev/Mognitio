@@ -1,4 +1,5 @@
 """Materialize one captured LSP generation and project native compiler records."""
+from bisect import bisect_left
 from collections import Counter
 import json
 from pathlib import Path, PurePosixPath
@@ -12,6 +13,8 @@ from tools.selfhost.client import WorkerError, decimal, request
 # Leave time in the generation budget to serialize and project the primary error.
 RECOVERY_RESERVE = 1.0
 SYNTAX_BATCH = 128
+FILE_DIAGNOSTICS = 200
+PROJECT_DIAGNOSTICS = 2000
 
 
 def snapshot_file(root, name, text):
@@ -55,18 +58,25 @@ def source_offsets(texts, path, first, last):
 
 def check_deadline(deadline):
     if deadline is not None and time.monotonic() >= deadline:
-        raise TimeoutError("Syntax recovery deadline exceeded")
+        raise TimeoutError("Analysis generation deadline exceeded")
+
+
+def diagnostic_key(row):
+    return (row["path"], -1 if row["start"] is None else row["start"], row["end"], row["phase"], row["message"])
 
 
 def project(reply, names, texts, result, *, profile="analysis", syntax_name=None, deadline=None):
     rows = result["diagnostics"]
     # Only retained rows need an index. Once a limit is reached, duplicates
     # can still add related locations and do not count as omissions.
+    ordered = profile == "diagnostics"
+    if ordered:
+        rows.sort(key=diagnostic_key)
     existing = () if profile == "syntax" else rows
-    seen = {(r["path"], r["phase"], r["message"], r["start"], r["end"]): r for r in existing}
+    seen = {diagnostic_key(r): r for r in existing}
     counts = Counter(r["path"] for r in existing)
-    notes_seen = {(id(r), n["path"], n["message"], n["start"], n["end"])
-                  for r in existing for n in r.get("related", ())}
+    notes_seen = {id(r): {(n["path"], n["message"], n["start"], n["end"]) for n in r["related"]}
+                  for r in existing if "related" in r}
 
     def source(name):
         name = names.get(name, name)
@@ -81,18 +91,29 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
         start, end = source_offsets(texts, path, first, last)
         if known == "0":
             start = end = None
-        key = path, phase, message, start, end
+        item = dict(path=path, phase=phase, message=message, start=start, end=end)
+        key = diagnostic_key(item)
         if key in seen:
             return seen[key]
-        # MCP sorts and applies its own limits, using one overflow row.
-        if profile == "diagnostics":
-            if len(rows) >= 2001:
-                return {}
-        elif len(rows) >= 2000 or counts[path] >= 200:
+        full_file = counts[path] >= FILE_DIAGNOSTICS
+        index = bisect_left(rows, key, key=diagnostic_key) if ordered else len(rows)
+        if full_file or len(rows) >= PROJECT_DIAGNOSTICS:
             result["truncated"] = True
-            return {}
-        item = dict(path=path, phase=phase, message=message, start=start, end=end)
-        rows.append(item)
+            if not ordered:
+                return {}
+            # Keep the sorted MCP prefix without buffering the whole stream.
+            # A full file must shed its own last row before the project cap
+            # can displace a diagnostic from a different file.
+            end_index = len(rows)
+            if full_file:
+                end_index = bisect_left(rows, (path,), key=diagnostic_key) + FILE_DIAGNOSTICS
+            if index >= end_index:
+                return {}
+            removed = rows.pop(end_index - 1)
+            del seen[diagnostic_key(removed)]
+            notes_seen.pop(id(removed), None)
+            counts[removed["path"]] -= 1
+        rows.insert(index, item)
         seen[key] = item
         counts[path] += 1
         return item
@@ -103,9 +124,10 @@ def project(reply, names, texts, result, *, profile="analysis", syntax_name=None
         # retaining them or attaching them to a different diagnostic.
         if not row:
             return
-        key = id(row), path, message, start, end
-        if key not in notes_seen:
-            notes_seen.add(key)
+        key = path, message, start, end
+        notes = notes_seen.setdefault(id(row), set())
+        if key not in notes:
+            notes.add(key)
             row.setdefault("related", []).append(dict(path=path, message=message, start=start, end=end))
 
     if reply.status == "diagnostic":
@@ -180,31 +202,37 @@ def analyze(compiler, build, generation, directory, snapshot, *, deadline=None):
     names = {}
     texts = {name:text.encode("utf-8", "strict") for name, text in sources.items()}
     result = {"tokens": {name:[] for name in sources}, "diagnostics": [], "complete": True}
+
+    def timed_out(count):
+        result.update(complete=False, timed_out=True, unanalyzed=count)
+        return result
+
     def query(profile, path, batch=None):
         limit = deadline if batch is None else recovery_deadline
         remaining = limit - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Analysis generation deadline exceeded")
         answer = request(compiler, build, profile, generation=str(generation), path=path, timeout=remaining)
+        # Commit only a fully validated response. In particular a timeout
+        # during conversion must not leak a prefix of this file or batch.
+        check_deadline(limit)
+        diagnostics = result["diagnostics"][:]
         if batch is None:
-            project(answer, names, texts, result, profile=profile, syntax_name=names.get(path))
+            members = [names[path]] if profile == "syntax" else sources
         else:
-            # Publish a batch only after the complete reply passes validation.
-            # A timeout midway through a token or diagnostic stream cannot
-            # invalidate the original error or leak partially projected rows.
-            check_deadline(limit)
-            tokens = {name: [] for name in batch.values()}
-            diagnostics = [row.copy() for row in result["diagnostics"]]
+            members = batch.values()
+            # A batch can add related locations to the primary input error.
+            diagnostics = [row.copy() for row in diagnostics]
             for row in diagnostics:
                 if "related" in row:
                     row["related"] = row["related"][:]
-            staged = dict(result, tokens=tokens, diagnostics=diagnostics)
-            project(answer, batch, texts, staged, profile=profile, deadline=limit)
-            check_deadline(limit)
-            result["tokens"].update(tokens)
-            result["diagnostics"] = diagnostics
-            if staged.get("truncated"):
-                result["truncated"] = True
+        tokens = {name: [] for name in members}
+        staged = dict(result, tokens=tokens, diagnostics=diagnostics)
+        project(answer, names if batch is None else batch, texts, staged,
+                profile=profile, syntax_name=names.get(path), deadline=limit)
+        check_deadline(limit)
+        result["tokens"].update(staged.pop("tokens"))
+        result.update(staged)
         return answer
 
     if snapshot.get("root") is not None:
@@ -216,7 +244,10 @@ def analyze(compiler, build, generation, directory, snapshot, *, deadline=None):
             if not name.startswith("src/") or not name.endswith(".mgn"):
                 raise WorkerError("Unexpected captured project member")
             names[snapshot_file(directory, name, text)] = name
-        answer = query("analysis", manifest)
+        try:
+            answer = query("analysis", manifest)
+        except (TimeoutError, subprocess.TimeoutExpired):
+            return timed_out(len(sources))
         if answer.status == "diagnostic" and answer.fields[0] in ("1", "2"):
             # Recover lexical data from this generation only. Finish the open
             # documents first so closed files cannot consume their time budget.
@@ -237,12 +268,15 @@ def analyze(compiler, build, generation, directory, snapshot, *, deadline=None):
                         query("syntax-batch", batch_root, aliases)
                         remaining -= len(aliases)
             except (TimeoutError, subprocess.TimeoutExpired):
-                result.update(complete=False, timed_out=True, unanalyzed=remaining)
+                return timed_out(remaining)
     else:
         for index, (uri, text) in enumerate(sources.items()):
             path = snapshot_file(directory, f"source-{index}.mgn", text)
             names[path] = uri
-            query("syntax", path)
+            try:
+                query("syntax", path)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                return timed_out(len(sources) - index)
     return result
 
 

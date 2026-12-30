@@ -304,11 +304,15 @@ class Server:
             try:
                 self.prepared = discover(self.root, self.documents)
             except InputError as error:
-                self.dirty = False
                 self.log(str(error))
                 self.notify("window/showMessage", {"type": 2, "message": str(error)})
-                self.snapshot = {"root": self.root, "sources": {}}
-                self.accept({"diagnostics": [], "tokens": {}, "complete": False})
+                try:
+                    self.prepared = discover(None, self.documents)
+                except InputError as fallback_error:
+                    self.dirty = False
+                    self.log(str(fallback_error))
+                    self.snapshot = {"root": None, "sources": {}}
+                    self.accept({"diagnostics": [], "tokens": {}, "complete": False})
             # Poll once without blocking before launching a worker. Requests
             # queued during discovery can be cancelled before serialization.
             # A newer edit invalidates the prepared snapshot in changed().

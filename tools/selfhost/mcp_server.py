@@ -91,7 +91,7 @@ def valid_arguments(name, args):
 
 
 def path_in_scope(path):
-    return (path.startswith("src/") and "\\" not in path and "\x00" not in path
+    return (valid_string(path) and path.startswith("src/") and "\x00" not in path
             and all(part not in ("", ".", "..") for part in path.split("/")))
 
 

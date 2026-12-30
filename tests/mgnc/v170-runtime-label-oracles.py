@@ -48,6 +48,13 @@ def add_verifier_reference(project,reference):
    signature='public let verify:Function(Native,Code):Result<Unit,Diagnostic>=function(plan:Native,code:Code)'
    assert wrapper.count(signature)==1
    wrapper+='public let indexed:Function(Native,Code,Map):Result<Unit,Diagnostic>=function(plan:Native,code:Code,labels:Map)'+wrapper.split(signature)[1].replace('current(plan,code)','indexedCurrent(plan,code,labels)')
+  if module=='WholeContractMachine':
+   # Preserve the caller's mode when comparing instrumented verifier entry points.
+   wrapper=wrapper.replace(r'use Mgnc\Machine\{Code};',r'use Mgnc\Machine\{Code};use Mgnc\SuitePlan\{Mode};')
+   wrapper=wrapper.replace('verify as current,indexed as indexedCurrent','verifyMode as current,indexedMode as indexedCurrent')
+   wrapper=wrapper.replace('let verify:Function(Native,Code)','let verifyMode:Function(Native,Code,Mode)').replace('let indexed:Function(Native,Code,Map)','let indexedMode:Function(Native,Code,Map,Mode)')
+   wrapper=wrapper.replace('plan:Native,code:Code)', 'plan:Native,code:Code,mode:Mode)').replace('code:Code,labels:Map)', 'code:Code,labels:Map,mode:Mode)')
+   wrapper=wrapper.replace('current(plan,code)', 'current(plan,code,mode)').replace('indexedCurrent(plan,code,labels)', 'indexedCurrent(plan,code,labels,mode)')
   folder=project/'src'/('TestCompare'+module);folder.mkdir()
   (folder/'verify.mgn').write_text(wrapper)
  # Route nested verifier calls through comparators too, including contracts.

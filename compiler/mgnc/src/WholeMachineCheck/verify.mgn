@@ -1,7 +1,7 @@
 namespace Mgnc\WholeMachineCheck;
 use Mgnc\WholeContextCheck\{verifyMode as contextLayout};
 use Mgnc\WholeIntegerPoolMachine\{Reference,Fragment,LabelIndex,Fragments,indexLabels,indexedMode as integerPoolMachine,fragment,fragmentRange};
-use Mgnc\WholeContractMachine\{verify as contracts,indexed as contractsIndexed};
+use Mgnc\WholeContractMachine\{verifyMode as contracts,indexedMode as contractsIndexed};
 use Mgnc\WholeDirectoryMachine\{verify as directory};
 use Mgnc\WholePathMachine\{verify as paths,indexed as pathsIndexed};
 use Mgnc\WholeInspectionMachine\{verify as inspection};
@@ -164,10 +164,10 @@ public let verifyMode:Function(Native,Code,Mode):Result<Unit,Diagnostic>=functio
  // Keep each original diagnostic and its ordering for malformed labels.
  branch when{labelIndex->owned=>{
   try publicationIndexed(plan,code,labels);try inspection(plan,code);
-  try pathsIndexed(plan,code,labels);try directory(plan,code);try contractsIndexed(plan,code,labels);
+  try pathsIndexed(plan,code,labels);try directory(plan,code);try contractsIndexed(plan,code,labels,mode);
  },else=>{
   try publication(plan,code);try inspection(plan,code);
-  try paths(plan,code);try directory(plan,code);try contracts(plan,code);
+  try paths(plan,code);try directory(plan,code);try contracts(plan,code,mode);
  }};
  loop over(entries as helper:Helper){callable=try put(callable,helper->id,1);};
  loop over(plan->procedures->pages->append(plan->procedures->tail) as page:List<Procedure>){loop over(page as procedure:Procedure){callable=try put(callable,procedure->entry,1);};};

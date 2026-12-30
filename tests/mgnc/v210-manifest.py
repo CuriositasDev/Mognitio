@@ -63,6 +63,12 @@ def main():
     check(project)
     check('project={name="docs",root_namespace="Docs"}\n')
     check('project.name="docs"\nproject.root_namespace="Docs"\n')
+    check('"project".name="docs"\nproject.root_namespace="Docs"\n')
+    check("'project'.name='docs'\n'project'.root_namespace='Docs'\n")
+    check(project + dep.replace('dependencies.', "'dependencies'.") +
+          files.replace('dependencies.levi.files', '"dependencies"."levi".files'))
+    check(project + dep + files.replace('Core/あ.mgn', '.hidden.mgn'))
+    check('"project"..name="docs"\nproject.root_namespace="Docs"\n', False)
     check(project + dep + files)
     check(project + 'dependencies={}', False)
     check(project + '[dependencies]\n', False, '[dependencies]')

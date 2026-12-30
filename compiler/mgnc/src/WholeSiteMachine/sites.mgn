@@ -29,11 +29,37 @@ public let bounds:Function(Native,Code,Map,Mode,Int,Int,Span):Result<Bounds,Diag
 let site:Function(Suite,Int,Int,Int,Origin,Span):Result<Unit,Diagnostic>=function(suite:Suite,index:Int,label:Int,kindMask:Int,origin:Origin,display:Span):Result<Unit,Diagnostic>{
  let actual:Site=try lookup<Site>(suite->sites,index);try require(actual->label==label&&actual->kindMask==kindMask&&actual->origin->file==origin->file&&actual->origin->node==origin->node&&equalSpan(actual->origin->span,origin->span)&&equalSpan(actual->displaySpan,display)&&(try get(suite->byLabel,label))==index,origin->span,"test failure site metadata");Result<Unit,Diagnostic>::Ok(unit)
 };
+// Before context acquisition, ready and initialization read the fourth
+// stack word. Anchor each clear at its event, independently of the generator.
+let stackEvent:Function(Code,Int,Int,Span):Result<Unit,Diagnostic>=function(code:Code,index:Int,tag:Int,span:Span):Result<Unit,Diagnostic>{
+ let clear:Int=branch when{tag==1=>index-3,else=>index-5};
+ let value:Record=try lookup<Record>(code->records,clear);
+ let store:Record=try lookup<Record>(code->records,clear+1);
+ try require(value->kind==4&&value->target==0&&value->value== -1&&same(value->bytes,List<Int>[72,184]),span,"startup stack position value");
+ try require(store->kind==3&&store->target==0&&store->value==24&&same(store->bytes,List<Int>[73,137,135]),span,"startup stack position destination");
+ branch when{tag==2=>{
+  let stage:Record=try lookup<Record>(code->records,index-3);
+  let write:Record=try lookup<Record>(code->records,index-2);
+  try require(stage->kind==4&&stage->value==1&&same(stage->bytes,List<Int>[72,184])&&write->kind==3&&write->value==16&&same(write->bytes,List<Int>[73,137,135]),span,"startup initialization stage");
+ },else=>unit};
+ let frame:Record=try lookup<Record>(code->records,index-1);
+ let source:Record=try lookup<Record>(code->records,index+12);
+ let field:Record=try lookup<Record>(code->records,index+13);
+ try require(frame->kind==3&&frame->value==40&&same(frame->bytes,List<Int>[72,129,236]),span,"startup stack event frame");
+ try require(source->kind==3&&source->value==24&&same(source->bytes,List<Int>[73,139,135])&&field->kind==3&&field->value==32&&same(field->bytes,List<Int>[72,137,132,36]),span,"startup stack event position");
+ Result<Unit,Diagnostic>::Ok(unit)
+};
 let startupSites:Function(Native,Code,Map,Suite,Span):Result<Unit,Diagnostic>=function(plan:Native,code:Code,labels:Map,suite:Suite,span:Span):Result<Unit,Diagnostic>{
  let limit:Int=try get(labels,131);let base:Int=272+(plan->globals->count+plan->moduleCount)*8;
- var index:Int=1;var writes:Int=0;var nextStandard:Int= -1;
+ var index:Int=1;var writes:Int=0;var nextStandard:Int= -1;var stackEvents:Int=0;
+ let header:Int=1414416205+5*4294967296;let tagStep:Int=281474976710656;
  loop while(index<limit){
   let record:Record=try lookup<Record>(code->records,index);
+  branch when{writes==0&&record->kind==4&&(record->value==header+tagStep||record->value==header+2*tagStep)=>{
+   stackEvents=stackEvents+1;
+   try require(record->value==header+stackEvents*tagStep&&same(record->bytes,List<Int>[72,184]),span,"startup stack event order");
+   try stackEvent(code,index,stackEvents,span);
+  },else=>unit};
   // A standard Function uses nine records, from allocation size through
   // publication in its global cell. No allocation may escape the reservation.
   branch when{record->kind==2&&record->target==10=>{
@@ -43,6 +69,7 @@ let startupSites:Function(Native,Code,Map,Suite,Span):Result<Unit,Diagnostic>=fu
   branch when{try positionStore(plan,record)=>{
    branch when{
     writes==0=>{
+     try require(stackEvents==2,span,"startup stack events");
      let source:Record=try lookup<Record>(code->records,index-1);
      try require(source->kind==3&&source->value==24&&same(source->bytes,List<Int>[72,139,132,36]),span,"startup position transfer");
     },

@@ -48,7 +48,7 @@ let quoted:Function(Source,Int,Bool):Result<TextRead,Diagnostic>=function(chars:
   branch when{character(chars,index)=="\r"||character(chars,index)=="\n"=>{index=try newline(chars,index);},else=>unit};
  },else=>unit};
  loop while(index<chars->chars->count){
-  let c:String=character(chars,index);index=index+1;
+  let current:Int=index;let c:String=character(chars,index);index=index+1;
   branch when{c==quote=>{
    branch when{!multi=>{return Result<TextRead,Diagnostic>::Ok(TextRead{value:fragments->join(""),next:index});},else=>unit};
    var count:Int=1;loop while(character(chars,index)==quote){count=count+1;index=index+1;};
@@ -56,7 +56,7 @@ let quoted:Function(Source,Int,Bool):Result<TextRead,Diagnostic>=function(chars:
    var emit:Int=branch when{count>=3=>count-3,else=>count};loop while(emit>0){fragments=fragments->append(quote);emit=emit-1;};
    branch when{count>=3=>{return Result<TextRead,Diagnostic>::Ok(TextRead{value:fragments->join(""),next:index});},else=>unit};
   },c=="\\"&&quote=="\""=>{
-   let escape:String=character(chars,index);
+   let escapeIndex:Int=index;let escape:String=character(chars,index);
    branch when{multi&&(escape==" "||escape=="\t"||escape=="\r"||escape=="\n")=>{
     index=try newline(chars,space(chars,index));
     loop while(true){index=space(chars,index);branch when{character(chars,index)=="\r"||character(chars,index)=="\n"=>{index=try newline(chars,index);},else=>{break;}};};
@@ -77,13 +77,13 @@ let quoted:Function(Source,Int,Bool):Result<TextRead,Diagnostic>=function(chars:
     },escape=="b"=>{fragments=fragments->append("\u{8}");},escape=="t"=>{fragments=fragments->append("\t");},
     escape=="n"=>{fragments=fragments->append("\n");},escape=="f"=>{fragments=fragments->append("\u{c}");},
     escape=="r"=>{fragments=fragments->append("\r");},escape=="\""||escape=="\\"=>{fragments=fragments->append(escape);},
-    else=>{return Result<TextRead,Diagnostic>::Err(bad(chars,index));}};
+    else=>{return Result<TextRead,Diagnostic>::Err(bad(chars,escapeIndex));}};
    }};
   },c=="\r"||c=="\n"=>{
-   branch when{!multi=>{return Result<TextRead,Diagnostic>::Err(bad(chars,index));},else=>unit};
+   branch when{!multi=>{return Result<TextRead,Diagnostic>::Err(bad(chars,current));},else=>unit};
    branch when{c=="\r"=>{index=try newline(chars,index-1);},else=>unit};fragments=fragments->append("\n");
   },else=>{
-   let n:Int=code(c);branch when{((n>=0&&n<32)||n==127)&&n!=9=>{return Result<TextRead,Diagnostic>::Err(bad(chars,index));},else=>unit};
+   let n:Int=code(c);branch when{((n>=0&&n<32)||n==127)&&n!=9=>{return Result<TextRead,Diagnostic>::Err(bad(chars,current));},else=>unit};
    fragments=fragments->append(c);
   }};
  };

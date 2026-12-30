@@ -231,7 +231,7 @@ let load:Function(String,Bool):Result<ProjectInput,InputError>=function(path:Str
    let pin:Pin=item<Pin>(matches->pins,index);owner=pin->owner;
    branch when{lastDigest==""||source!=lastText=>{lastText=source;lastDigest=digest(source);},else=>unit};
    branch when{lastDigest!=pin->file->digest=>{
-    return Result<ProjectInput,InputError>::Err(invalid(path,pin->file->valueSpan,"SHA-256 mismatch for "+owner+" "+pin->version+" "+escapePath(display)));
+    return Result<ProjectInput,InputError>::Err(invalid(path,pin->file->valueSpan,"SHA-256 mismatch for "+escapePath(display)+" (dependency "+owner+" "+pin->version+")"));
    },else=>unit};
   },current->relative==manifest->name+".mgn"=>{entry=sources->length();},else=>unit};
   sources=sources->append(SourceUnit{owner:owner,path:current->path,displayPath:display,relativePath:current->relative,expectedNamespace:current->nameSpace,text:source});

@@ -61,6 +61,14 @@ def main():
     dep = '[dependencies.levi]\nversion="0.0.2"\nroot_namespace="Levi"\n'
     files = '[dependencies.levi.files]\n"Core/あ.mgn"="' + digest + '"\n'
     check(project)
+    for quote in ('"', "'"):
+        for ending in ('\n', '\r\n', '\r'):
+            prefix = '[project]\nname=' + quote + 'あbc'
+            text = prefix + ending + 'root_namespace="Docs"\n'
+            first = len(prefix.encode())
+            assert check(text, False)[0].split('|')[1:3] == [f'{first}:{first + 1}', '2:10']
+    for bad in ('\x01', '\x7f', '\\q'):
+        check(project.replace('docs', 'do' + bad + 'cs'), False, bad[-1])
     check('project={name="docs",root_namespace="Docs"}\n')
     check('project.name="docs"\nproject.root_namespace="Docs"\n')
     check('"project".name="docs"\nproject.root_namespace="Docs"\n')

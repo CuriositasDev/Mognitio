@@ -85,6 +85,11 @@ def check(compiler, build):
                     "sources": {"src/docs.mgn": APPLICATION, "src/Deps/stamp/value.mgn": changed}})
             assert not result["complete"] and all(result["tokens"].values())
             assert result["diagnostics"][0]["path"] == "mognitio.toml", result
+            config.write_text(manifest(version="9" * 9000 + ".0.1"))
+            fault = error("project_invalid", "symbol.definition", **point)
+            assert fault.target == "mognitio.toml" and "SHA-256 mismatch" in fault.message
+            assert "src/Deps/stamp/value.mgn" in fault.message and "line 8" in fault.message
+            assert fault.message.endswith("...") and len(fault.message.encode()) <= 8192
             config.write_text(manifest(changed, version="1.0.1"))
             error("snapshot_changed", "symbol.definition", **point)
             assert call("symbol.definition", **{key:value for key,value in point.items() if key != "snapshot"})["data"]["symbol"] == definition

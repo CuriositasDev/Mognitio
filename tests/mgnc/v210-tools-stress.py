@@ -14,8 +14,36 @@ from tools.selfhost import analysis, client, mcp_query
 from tools.selfhost.mcp_server import bounded_result, encode, response, success, RESPONSE_LIMIT
 
 
+def unicode_queries(compiler, build, root):
+    """Include input verification and the full index path in each deadline."""
+    dependency = root / "src/Deps/lib/value.mgn"
+    dependency.parent.mkdir(parents=True)
+    (root / "src/app.mgn").write_text(
+        "namespace App;\nuse Lib\\\\{revision};\nlet copy:Int=revision;\n")
+    position = {"path": "src/app.mgn", "position": {"line": 2, "character": 15}}
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for text in ("x" * 4096, "😀" * 1024, "".join(map(chr, range(0x10fc00, 0x110000)))):
+            assert len(text.encode()) == 4096
+            raw = ("namespace Lib; //" + text + "\npublic let revision:Int=1;\n").encode()
+            dependency.write_bytes(raw)
+            (root / "mognitio.toml").write_text(
+                '[project]\nname="app"\nroot_namespace="App"\n[dependencies.lib]\n'
+                'version="1.0.0"\nroot_namespace="Lib"\n[dependencies.lib.files]\n'
+                f'"value.mgn"="{hashlib.sha256(raw).hexdigest()}"\n')
+            started = time.monotonic()
+            reply = mcp_query.query(fd, compiler, build, "symbol.definition", position)
+            location = reply["data"]["symbol"]["location"]
+            assert reply["complete"] and location["path"] == "src/Deps/lib/value.mgn"
+            assert location["range"]["start"] == {"line": 1, "character": 11}
+            print("PASS 4096-byte comment", len(set(text)), time.monotonic() - started, flush=True)
+    finally:
+        os.close(fd)
+
+
 def exercise(compiler, build, directory, count, report_path):
     directory.mkdir(parents=True, exist_ok=False)
+    unicode_queries(compiler, build, directory / "unicode")
     root = directory / "project"
     (root / "src").mkdir(parents=True)
     components = ["A" * 50] * 15 + ["A" * 49] * 15

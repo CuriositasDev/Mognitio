@@ -14,18 +14,18 @@ use Mgnc\WholeChecks\{require};
 use Mgnc\Tables\{atList};
 use Mgnc\SuitePlan\{Mode,Suite};
 use Mgnc\SuiteMachine\{offset as suiteOffset,position as testPosition};
-use Mgnc\IntMap\{get as findSite};
+use Mgnc\IntMap\{Map as OwnerMap,create as emptyOwners,get as findSite};
 use Mgnc\WholeRootProjection\{immediates};
 use Mgnc\PruneMemo\{Map,get,put,create};
 public let emit:Function(Code,Native,Mode):Result<Code,Diagnostic>=function(initial:Code,plan:Native,mode:Mode):Result<Code,Diagnostic>{
+ let scalars:OwnerMap=branch on mode{Mode::Testing(suite:Suite)=>emptyOwners(),Mode::Ordinary=>try scalarLoop(plan),Mode::Application=>try scalarLoop(plan)};
  var code:Code=initial;var owner:Int=0;
  loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
   let body:Body=instance->body;let procedure:Procedure=try lookup<Procedure>(plan->procedures,owner);
   let proven:Map=try immediates(plan->concrete->types,body);
   code=try begin(label(code,procedure->entry),procedure->frame,body->parameters,body->captures,procedure->entryRoots);
   code=acceptArguments(code,body->parameters->length());branch on mode{Mode::Testing(suite:Suite)=>{code=testPosition(code,suiteOffset(plan),-1);},Mode::Ordinary=>unit,Mode::Application=>unit};
-  branch on mode{Mode::Testing(suite:Suite)=>unit,Mode::Ordinary=>{branch when{try scalarLoop(plan,body)=>{code=decodeScalar(code,procedure);},else=>unit};},
-   Mode::Application=>{branch when{try scalarLoop(plan,body)=>{code=decodeScalar(code,procedure);},else=>unit};}};
+  branch when{(try findSite(scalars,owner))>=0=>{code=decodeScalar(code,procedure);},else=>unit};
   // Emit a jump chain in execution order. Keep every original label, even
   // for empty blocks. Back edges and joins into emitted code need a jump.
   // The monotone scan also emits unreachable blocks exactly once.

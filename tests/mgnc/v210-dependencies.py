@@ -157,6 +157,14 @@ class Dependencies(unittest.TestCase):
         path.unlink()
         self.assertEqual(subprocess.run([product], timeout=5).returncode, 19)
 
+    def test_pooled_integer_reference(self):
+        self.library("namespace Lib;\npublic let value:Int=18446744073709551616;\n")
+        self.app.write_text("namespace Demo;\nuse Lib\\{value};\n" + MAIN +
+                            "@test let wide:Function():Unit=function():Unit{assert value==18446744073709551616;};\n")
+        self.invoke()
+        self.invoke("build", 0)
+        self.assertIn(b"tests: total=1 passed=1", self.invoke("test", 0).stdout)
+
     def test_explicit_public_test(self):
         probe = ("namespace Lib;\n@test\npublic let probe:Function():Unit=function():Unit{\n"
                  "    assert true;\n};\n")

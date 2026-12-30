@@ -19,7 +19,7 @@ def unicode_queries(compiler, build, root):
     dependency = root / "src/Deps/lib/value.mgn"
     dependency.parent.mkdir(parents=True)
     (root / "src/app.mgn").write_text(
-        "namespace App;\nuse Lib\\\\{revision};\nlet copy:Int=revision;\n")
+        "namespace App;\nuse Lib\\{revision};\nlet copy:Int=revision;\n")
     position = {"path": "src/app.mgn", "position": {"line": 2, "character": 15}}
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:

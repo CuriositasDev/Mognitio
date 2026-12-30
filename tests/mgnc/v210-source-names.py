@@ -2,12 +2,13 @@
 """Regress source-name capture, protocol spelling, and discovery recovery."""
 import json
 import os
+import queue
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -19,6 +20,7 @@ from tools.selfhost import mcp_query, mcp_server
 from tools.selfhost import analysis
 from tools.selfhost.analysis import snapshot_file, source_offsets
 from tools.selfhost.client import Reply
+from tools.selfhost.language_server import NativeServer
 
 
 class SourceNames(unittest.TestCase):
@@ -68,6 +70,89 @@ class SourceNames(unittest.TestCase):
                 next(steps)
             except StopIteration as done:
                 return done.value
+
+    def test_worker_startup_and_projection_share_deadline(self):
+        # A slow launch must not give the supervisor a later deadline than
+        # the native worker. Use a completed process and a deterministic clock.
+        clock = [40.0]
+        server = NativeServer.__new__(NativeServer)
+        server.state, server.dirty, server.retiring = "running", True, []
+        server.generation = 1
+        server.prepared = {"root": None, "sources": {}}
+        server.scratch = self.directory
+        server.payload, server.compiler = self.root, "compiler"
+        server.identity = {"build": "build"}
+        server.events = queue.Queue()
+        worker = Mock(returncode=0)
+        worker.communicate.return_value = (b'{"diagnostics":[],"tokens":{},"complete":true}', b'')
+
+        def slow_launch(command, **kwargs):
+            self.assertEqual(float(command[-1]), 50.0)
+            clock[0] += 0.25
+            return worker
+
+        with patch("subprocess.Popen", slow_launch), patch("time.monotonic", lambda: clock[0]):
+            server.run_analysis()
+            server.readers[0].join(timeout=2)
+            self.assertFalse(server.readers[0].is_alive())
+            self.assertEqual(server.worker[2], 50.0)
+            server.memory, server.pending, server.result = Mock(), {}, None
+            server.advance_projection = Mock()
+            server.supervise()
+            self.assertEqual(server.projection[-1], 50.0)
+            server.projection[0].close()
+
+    def test_initial_timeout_and_next_generation(self):
+        sources = {"src/main.mgn": "x"}
+        project = {"root": str(self.root), "manifest": "valid", "sources": sources}
+        standalone = {"root": None, "sources": {self.good.as_uri(): "x"}}
+        for mode, current, fields in (
+                ("analysis", project, ("checked", "F", "0", "src/main.mgn")),
+                ("syntax", standalone, ("syntax",))):
+            reply = Reply("analysis", fields + ("T", "0", "0", "1", "1", "0"))
+            for i, failure in enumerate((TimeoutError(), subprocess.TimeoutExpired("compiler", 1))):
+                with self.subTest(mode=mode, error=type(failure)), \
+                        patch.object(analysis, "request", side_effect=[failure, reply]):
+                    job = self.root / f"{mode}-{i}"
+                    timed = analysis.analyze("compiler", "build", 1, job / "first", current)
+                    self.assertFalse(timed["complete"])
+                    self.assertFalse(any(timed["tokens"].values()))
+                    self.assertEqual(timed["diagnostics"], [])
+                    _, warnings = self.project_messages(current, timed)
+                    self.assertEqual(len(warnings), 1)
+                    self.assertIn("time budget", warnings[0])
+                    next_result = analysis.analyze("compiler", "build", 2, job / "next", current)
+                    self.assertTrue(next_result["complete"])
+                    self.assertTrue(all(next_result["tokens"].values()))
+                    self.assertFalse(self.project_messages(current, next_result)[1])
+
+    def test_standalone_timeout_discards_only_the_unfinished_reply(self):
+        first, second = self.good.as_uri(), self.good.with_name("other.mgn").as_uri()
+        current = {"root": None, "sources": {first: "a", second: "ab"}}
+        now = 0
+
+        def offsets(texts, path, start, end):
+            nonlocal now
+            if path == second:
+                now = 10
+            return source_offsets(texts, path, start, end)
+
+        fields = ("syntax", "T", "0", "0", "1", "1", "0")
+        replies = [Reply("analysis", fields), Reply("analysis", fields + ("T", "0", "1", "2", "1", "0"))]
+        with patch.object(analysis, "request", side_effect=replies), patch.object(analysis, "source_offsets", offsets), \
+                patch.object(analysis.time, "monotonic", lambda: now):
+            timed = analysis.analyze("compiler", "build", 1, self.root / "standalone", current)
+        self.assertTrue(timed["timed_out"])
+        self.assertEqual(timed["unanalyzed"], 1)
+        self.assertEqual(timed["tokens"], {first: [[0, 1, 1, 0]], second: []})
+
+    def test_expired_deadline_skips_compiler(self):
+        current = {"root": str(self.root), "manifest": "bad", "sources": {"src/main.mgn": "x"}}
+        with patch.object(analysis, "request") as request:
+            timed = analysis.analyze("compiler", "build", 1, self.root / "late", current, deadline=0)
+        request.assert_not_called()
+        self.assertTrue(timed["timed_out"])
+        self.assertFalse(timed["complete"])
 
     def test_recovery_timeouts_keep_only_completed_batches(self):
         names = ["src/open.mgn", "src/closed.mgn", "src/last.mgn"]

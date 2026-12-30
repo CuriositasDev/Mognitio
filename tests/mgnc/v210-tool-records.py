@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.selfhost.analysis import project
 from tools.selfhost.client import Reply, WorkerError, validate
-from tools.selfhost.mcp_query import semantic_records, byte_position, ToolError
+from tools.selfhost.mcp_query import diagnostics, semantic_records, byte_position, ToolError
 from tools.selfhost.mcp_server import failure, bounded_result, RESPONSE_LIMIT
 
 
@@ -18,7 +18,49 @@ def rejected(operation):
     raise AssertionError("Malformed tool record was accepted")
 
 
+def ordered_diagnostics():
+    paths = [f"src/{i:02d}.mgn" for i in range(11)]
+    files = {name: b"x\n" * 201 for name in paths}
+    table = tuple(field for i, name in enumerate(paths) for field in ("F", str(i), name))
+
+    def check(records, truncated):
+        reply = Reply("analysis", ("partial", *table, *records))
+        data, complete, omitted = diagnostics(reply, {}, files)
+        assert not complete and omitted == truncated
+        return [(r["location"]["path"], r["location"]["range"]["start"]["line"],
+                 r["phase"], r["message"]) for r in data["diagnostics"]]
+
+    def row(file, line, phase="parse", message="error"):
+        return "D", str(file), phase, message, "1", str(line * 2), str(line * 2 + 1)
+
+    expected = [(path, line, "parse", "error") for path in paths[:10] for line in range(200)]
+    for count, order in ((200, range(10)), (201, range(10)), (201, reversed(range(11)))):
+        records = []
+        for i in order:
+            for j in reversed(range(count)):
+                records.extend(row(i, j))
+        records.extend(row(0, 0))  # A duplicate alone is not an omission.
+        assert check(records, count > 200) == expected
+
+    # An early source position arrives after the project is already full.
+    # The file cap must evict from the same file, not the last file.
+    records = [field for i in range(10) for j in range(200) for field in row(i, j)]
+    records.extend(row(0, 0, "lex", "late"))
+    records.extend(row(0, 0, "lex", "earlier"))
+    assert check(records, True) == [(paths[0], 0, "lex", m) for m in ("earlier", "late")] + \
+        expected[:198] + expected[200:]
+    # A parse error on line two arrives after lexical errors on later lines.
+    late = [field for j in range(2, 201) for field in row(0, j, "lex")]
+    late.extend(row(0, 0, "lex"))
+    late.extend(row(0, 1))
+    assert [line for _, line, _, _ in check(late, True)] == list(range(200))
+    # Invalid references and offsets beyond both cutoffs must still be checked.
+    rejected(lambda: check(records + list(row(10, 201)), True))
+    rejected(lambda: check(records + list(row(10, 0)) + ["N", "12", "bad", "0", "1"], True))
+
+
 def main():
+    ordered_diagnostics()
     files = {"mognitio.toml": b"", "src/a\\b.mgn": "a😀\r\nb".encode(), "src/z.mgn": b"let value:Int=1;"}
     table = ("F", "0", "src/a\\b.mgn", "F", "1", "src/z.mgn")
 

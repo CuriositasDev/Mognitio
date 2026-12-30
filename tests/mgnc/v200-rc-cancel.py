@@ -22,8 +22,8 @@ def serve(payload, gate):
     release = threading.Event()
 
     class Controlled(NativeServer):
-        def start_worker(self, generation):
-            process, cleanup = super().start_worker(generation)
+        def start_worker(self, generation, *args):
+            process, cleanup = super().start_worker(generation, *args)
             if self.documents:
                 communicate = process.communicate
 

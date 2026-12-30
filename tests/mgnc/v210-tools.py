@@ -115,9 +115,31 @@ def check(compiler, build):
             os.close(fd)
 
 
+def diagnostic_limits(compiler, build):
+    with tempfile.TemporaryDirectory(prefix="mgn-v210-diagnostics-") as temporary:
+        root = Path(temporary)
+        (root / "src").mkdir()
+        (root / "mognitio.toml").write_text('[project]\nname="app"\nroot_namespace="App"\n')
+        paths = [f"src/{i:02d}.mgn" for i in range(10)]
+        expected = [(path, line) for path in paths for line in range(1, 201)]
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for count in (200, 201):
+                for path in paths:
+                    (root / path).write_text("namespace App;\n" + "let x:Int=;\n" * count)
+                reply = query(fd, compiler, build, "diagnostic.list", {})
+                locations = [row["location"] for row in reply["data"]["diagnostics"]]
+                assert [(loc["path"], loc["range"]["start"]["line"]) for loc in locations] == expected
+                assert not reply["complete"] and reply["truncated"] == (count > 200)
+        finally:
+            os.close(fd)
+    print("PASS MCP source ordering and exact file and project diagnostic limits", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--build", required=True)
     args = parser.parse_args()
     check(args.compiler.resolve(), args.build)
+    diagnostic_limits(args.compiler.resolve(), args.build)

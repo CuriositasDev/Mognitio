@@ -136,7 +136,7 @@ class SupervisionTests(unittest.TestCase):
             stdout=subprocess.PIPE)
         self.assertEqual(child.stdout.readline().strip(), b"ready")
         server = Server.__new__(Server)
-        server.worker = (child, 1, time.monotonic())
+        server.worker = (child, 1, time.monotonic() + 10)
         server.retiring = []
         server.projection = None
         server.state, server.result, server.pending = "running", None, {}

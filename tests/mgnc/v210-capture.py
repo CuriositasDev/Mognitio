@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Force saved-input races at the filesystem and worker boundaries."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -10,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.selfhost import mcp_query as queries
 from tools.selfhost.client import Reply
-from tools.selfhost.mcp_server import SCHEMAS
+from tools.selfhost.mcp_server import SCHEMAS, failure
 
 
 class Capture(unittest.TestCase):
@@ -71,6 +72,62 @@ class Capture(unittest.TestCase):
                         elif mutation == "unlink":
                             self.source.write_bytes(self.snapshot.files["src/main.mgn"])
                         self.assertEqual(self.capture().digest, self.snapshot.digest)
+
+    def test_only_input_changes_invalidate_reenumeration(self):
+        old = os.fdopen
+        note = self.source.with_name("README.txt")
+        for mutation in ("add", "replace", "remove", "source", "link", "invalid"):
+            target = note
+            touched = False
+
+            def change(*args, **kwargs):
+                nonlocal touched, target
+                if not touched:
+                    touched = True
+                    if mutation == "add":
+                        note.touch()
+                    elif mutation == "replace":
+                        other = self.root / "note"
+                        other.touch()
+                        other.replace(note)
+                    elif mutation == "remove":
+                        note.unlink()
+                    elif mutation == "source":
+                        target = note.with_suffix(".mgn")
+                        target.touch()
+                    elif mutation == "link":
+                        note.symlink_to(self.source)
+                    else:
+                        target = note.with_name(os.fsdecode(b"bad\xff.txt"))
+                        target.touch()
+                return old(*args, **kwargs)
+
+            with self.subTest(mutation=mutation), patch.object(os, "fdopen", change):
+                if mutation in ("add", "replace", "remove"):
+                    self.assertEqual(self.capture().digest, self.snapshot.digest)
+                else:
+                    self.check_error("snapshot_changed", self.capture)
+                    target.unlink()
+                self.assertTrue(touched)
+
+    def test_manifest_failure_message(self):
+        (self.root / "mognitio.toml").write_bytes('# heading\r\n"😀".bad=1'.encode())
+        for detail in ("key\x00\r\n", "key" + "あ" * 8200):
+            fields = ("2", "mognitio.toml", "manifest", detail, "1", "18", "21", "2", "5", "", "", "")
+            with patch.object(queries, "request", return_value=Reply("diagnostic", fields)):
+                with self.assertRaises(queries.ToolError) as caught:
+                    queries.query(self.fd, "compiler", "build", "project.inspect", {})
+            fault = caught.exception
+            self.assertEqual(fault.code, "project_invalid")
+            self.assertLessEqual(len(fault.message.encode()), 8192)
+            item = failure(fault.code, fault.message, fault.target)
+            public = json.loads(item["content"][0]["text"])
+            self.assertEqual(set(public), {"code", "message"})
+            self.assertIn("mognitio.toml", public["message"])
+            self.assertIn("line 2, column 5", public["message"])
+            self.assertIn("UTF-16 1:5", public["message"])
+            self.assertIn(r"key\u0000\r\n" if "\x00" in detail else "...", public["message"])
+            self.assertNotIn("\ufffd", public["message"])
 
     def test_stable_failures_and_limit_do_not_imply_change(self):
         original = os.open

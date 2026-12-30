@@ -3,6 +3,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -65,7 +66,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
         changed(inode is not None and info.st_ino != inode)
         return info
 
-    def directory_entries(fd, path):
+    def directory_entries(fd, path, *, recheck=False):
         # Record names and directory entry identities before any child stat.
         result = {}
         with os.scandir(fd) as children:
@@ -74,7 +75,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                 try:
                     child.name.encode("utf-8", "strict")
                 except UnicodeError as error:
-                    changed(previous is not None)
+                    changed(recheck or previous is not None)
                     raise ToolError("project_invalid", "An entry name is not strict UTF-8", path) from error
                 changed(child.name in result)
                 result[child.name] = child.inode()
@@ -120,7 +121,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
         stamps[path] = stamp(info)
 
     @contextmanager
-    def check_directory(fd, before, names):
+    def check_directory(fd, path, before, names, selected):
         # A timestamp alone is not evidence of a different set of inputs.
         # Do not mask a known change with a time limit during re-enumeration.
         check = True
@@ -131,7 +132,16 @@ def capture(root_fd, build, *, previous=None, deadline=None):
             raise
         finally:
             if check and stamp(os.fstat(fd)) != stamp(before):
-                changed(directory_entries(fd, "src") != names)
+                current = directory_entries(fd, path, recheck=True)
+                for name in names.keys() | current.keys():
+                    if names.get(name) == current.get(name):
+                        continue
+                    # A changed directory can hide sources. For other siblings
+                    # ignore only regular non-inputs, never links or devices.
+                    changed(name in selected or name.endswith(".mgn"))
+                    if name in current:
+                        info = inspect(fd, name, inode=current[name])
+                        changed(not stat.S_ISREG(info.st_mode))
 
     def inventory(parent, leaf, path, before, depth):
         nonlocal entries, active_path
@@ -149,7 +159,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
             entries += len(names)
             check_limit(entries > 65536)
             selected = {}
-            with check_directory(fd, before, names):
+            with check_directory(fd, path, before, names, selected):
                 for name, inode in names.items():
                     check_limit()
                     current = path + "/" + name
@@ -181,7 +191,7 @@ def capture(root_fd, build, *, previous=None, deadline=None):
                 files[path] = data
                 return
             names, selected = directory
-            with check_directory(fd, before, names):
+            with check_directory(fd, path, before, names, selected):
                 for name, (info, children) in selected.items():
                     read(fd, name, path + "/" + name, info, children)
 
@@ -211,6 +221,27 @@ def capture(root_fd, build, *, previous=None, deadline=None):
             digest.update(part)
     check_limit()
     return Snapshot(digest.hexdigest(), files, stamps, directories)
+
+
+def input_reason(fields, root, target, files):
+    """Keep compiler input errors readable within the supervisor's byte limit."""
+    reason = fields[3].replace(str(root) + "/", "")
+    if str(root) in reason:
+        raise WorkerError("Invalid rejected-input reason")
+    prefix = ""
+    if fields[4] == "1" and target in files:
+        start, end = source_offsets(files, target, fields[5], fields[6])
+        span = target, start, end
+        point = locations(files, [span])[span]["range"]["start"]
+        prefix = (f"line {fields[7]}, column {fields[8]} "
+                  f"(UTF-16 {point['line']}:{point['character']}): ")
+    # Preserve path separators and already escaped paths. Limit work before
+    # expanding control characters and cut only at a complete UTF-8 boundary.
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda m: json.dumps(m[0])[1:-1], reason[:8192])
+    data = (prefix + text).encode("utf-8")
+    if len(data) > 8192 or len(reason) > 8192:
+        return data[:8189].decode("utf-8", "ignore") + "..."
+    return prefix + text
 
 
 def byte_position(data, position):
@@ -405,11 +436,7 @@ def analyze(compiler, build, name, args, snapshot, *, deadline):
                 if target != MANIFEST and not (target.startswith("src/") and all(
                         part not in ("", ".", "..") for part in target.split("/"))):
                     raise WorkerError("Invalid rejected-input target")
-                reason = reply.fields[3].replace(str(root) + "/", "")
-                # Only compiler reasons and project-relative targets cross the supervisor.
-                if "\x00" in reason or len(reason.encode("utf-8")) > 8192 or str(root) in reason:
-                    raise WorkerError("Invalid rejected-input reason")
-                raise ToolError("project_invalid", reason, target)
+                raise ToolError("project_invalid", input_reason(reply.fields, root, target, files), target)
             if operation == "inspect":
                 if reply.status != "analysis" or reply.fields[0] != "checked":
                     raise ToolError("analysis_incomplete")

@@ -45,6 +45,13 @@ def check(compiler, build):
                     return fault
                 raise AssertionError(("Expected failure", code, name))
 
+            for key in (r'"a\u0000b"', '"' + 'x' * 8300 + '"', '"' + 'あ' * 3000 + '"'):
+                config.write_text('[project]\nname="docs"\nroot_namespace="Docs"\n' + key + '="x"\n')
+                fault = error("project_invalid", "project.inspect")
+                assert fault.target == "mognitio.toml" and "line 4, column 1" in fault.message
+                assert (r"a\u0000b" if len(key) < 100 else "...") in fault.message
+                assert len(fault.message.encode()) <= 8192
+            config.write_text(manifest())
             inspected = call("project.inspect")
             assert inspected["data"] == {"name": "docs", "rootNamespace": "Docs",
                                          "files": ["src/Deps/stamp/value.mgn", "src/docs.mgn"]}

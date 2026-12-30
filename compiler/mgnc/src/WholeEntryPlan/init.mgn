@@ -1,19 +1,101 @@
 namespace Mgnc\WholeEntryPlan;
 use Mgnc\Data\{Paged,Diagnostic,Span,lookup,push,empty};
 use Mgnc\IntMap\{Map,create,get,put};
-use Mgnc\SemanticData\{Introduction,Declaration,Module};
+use Mgnc\SemanticData\{Headers,Introduction,Declaration,Module};
 use Mgnc\WholeConcrete\{Plan,Instance};
-use Mgnc\WholeChecks\{present};
+use Mgnc\WholeChecks\{present,require};
+
 public type Initialization=product{modules:List<Int>;initializers:List<Int>;};
-public let forModule:Function(Plan,Int,Span):Result<Initialization,Diagnostic>=function(plan:Plan,entryFile:Int,span:Span):Result<Initialization,Diagnostic>{
- // All bodies remain concrete; only entry-reachable modules run initializers.
- var reachable:Map=create();var pending:Paged<Int>=push<Int>(empty<Int>(),entryFile);var cursor:Int=0;
- loop while(cursor<pending->count){let file:Int=try lookup<Int>(pending,cursor);cursor=cursor+1;branch when{(try get(reachable,file))>=0=>{continue;},else=>unit};reachable=try put(reachable,file,1);
-  loop over(plan->types->headers->names->pages->append(plan->types->headers->names->tail) as page:List<Introduction>){loop over(page as name:Introduction){
-   branch when{name->imported&&name->file==file=>{pending=push<Int>(pending,(try lookup<Declaration>(plan->types->headers->declarations,name->declaration))->file);},else=>unit};
-  };};
+
+// The input IDs are in UTF-8 path order. Only ready modules belong in this
+// heap. A newly ready file competes immediately with the previous minimum.
+type Ready=product{slots:Map;size:Int;};
+let insert:Function(Ready,Int):Result<Ready,Diagnostic>=function(heap:Ready,file:Int):Result<Ready,Diagnostic>{
+ var slots:Map=heap->slots;var hole:Int=heap->size;
+ loop while(hole>0){
+  let parent:Int=(hole-1)/2;let previous:Int=try get(slots,parent);
+  branch when{previous<file=>{break;},else=>unit};
+  slots=try put(slots,hole,previous);hole=parent;
  };
- var modules:List<Int>=List<Int>[];loop over(plan->types->headers->order as file:Int){branch when{(try get(reachable,file))>=0&&!(try lookup<Module>(plan->types->headers->modules,file))->standard=>{modules=modules->append(file);},else=>unit};};
- var initializers:List<Int>=List<Int>[];loop over(plan->initializers as initializer:Int){let instance:Instance=try lookup<Instance>(plan->instances,initializer);let declaration:Declaration=try lookup<Declaration>(plan->types->headers->declarations,try present(instance->body->declaration,span,"initializer source"));branch when{(try get(reachable,declaration->file))>=0=>{initializers=initializers->append(initializer);},else=>unit};};
+ Result<Ready,Diagnostic>::Ok(Ready{slots:try put(slots,hole,file),size:heap->size+1})
+};
+let removeFirst:Function(Ready):Result<Ready,Diagnostic>=function(heap:Ready):Result<Ready,Diagnostic>{
+ let size:Int=heap->size-1;var slots:Map=heap->slots;
+ let last:Int=try get(slots,size);var hole:Int=0;
+ loop while(2*hole+1<size){
+  var child:Int=2*hole+1;
+  branch when{child+1<size&&(try get(slots,child+1))<(try get(slots,child))=>{child=child+1;},else=>unit};
+  let next:Int=try get(slots,child);branch when{last<next=>{break;},else=>unit};
+  slots=try put(slots,hole,next);hole=child;
+ };
+ Result<Ready,Diagnostic>::Ok(Ready{slots:try put(slots,hole,last),size:size})
+};
+
+// Build reverse edges only inside the selected entry's closure. The owner
+// stamp suppresses repeated imports from one file without deduplicating names.
+type User=product{file:Int;previous:Int;};
+let schedule:Function(Headers,Int,Span):Result<List<Int>,Diagnostic>=function(headers:Headers,entryFile:Int,span:Span):Result<List<Int>,Diagnostic>{
+ var pending:Paged<Int>=push<Int>(empty<Int>(),entryFile);var cursor:Int=0;
+ var seen:Map=try put(create(),entryFile,1);var stamp:Map=create();
+ var users:Paged<User>=empty<User>();var heads:Map=create();var waiting:Map=create();
+ var ready:Ready=Ready{slots:create(),size:0};
+ loop while(cursor<pending->count){
+  let file:Int=try lookup<Int>(pending,cursor);cursor=cursor+1;
+  var count:Int=0;
+  loop over(try lookup<List<Int>>(headers->fileNames,file) as id:Int){
+   let name:Introduction=try lookup<Introduction>(headers->names,id);
+   branch when{!name->imported=>{continue;},else=>unit};
+   let target:Int=(try lookup<Declaration>(headers->declarations,name->declaration))->file;
+   branch when{(try lookup<Module>(headers->modules,target))->standard||(try get(stamp,target))==file=>{continue;},else=>unit};
+   stamp=try put(stamp,target,file);count=count+1;
+   let previous:Int=try get(heads,target);
+   heads=try put(heads,target,users->count);users=push<User>(users,User{file:file,previous:previous});
+   branch when{(try get(seen,target))<0=>{
+    seen=try put(seen,target,1);pending=push<Int>(pending,target);
+   },else=>unit};
+  };
+  waiting=try put(waiting,file,count);
+  branch when{count==0=>{ready=try insert(ready,file);},else=>unit};
+ };
+ var modules:List<Int>=List<Int>[];
+ loop while(ready->size>0){
+  let file:Int=try get(ready->slots,0);ready=try removeFirst(ready);
+  modules=modules->append(file);
+  var link:Int=try get(heads,file);
+  loop while(link>=0){
+   let user:User=try lookup<User>(users,link);link=user->previous;
+   let left:Int=(try get(waiting,user->file))-1;
+   waiting=try put(waiting,user->file,left);
+   branch when{left==0=>{ready=try insert(ready,user->file);},else=>unit};
+  };
+ };
+ try require(modules->length()==pending->count,span,"incomplete runtime dependency order");
+ Result<List<Int>,Diagnostic>::Ok(modules)
+};
+
+public let forModule:Function(Plan,Int,Span):Result<Initialization,Diagnostic>=function(plan:Plan,entryFile:Int,span:Span):Result<Initialization,Diagnostic>{
+ let headers:Headers=plan->types->headers;
+ let modules:List<Int>=try schedule(headers,entryFile,span);
+ // Concrete instance numbers can be permuted. Resolve each source binding by
+ // declaration, then walk declarations in their original order within a file.
+ var byDeclaration:Map=create();
+ loop over(plan->initializers as initializer:Int){
+  let instance:Instance=try lookup<Instance>(plan->instances,initializer);
+  let id:Int=try present(instance->body->declaration,span,"initializer source");
+  try require((try get(byDeclaration,id))<0,span,"duplicate initializer declaration");
+  byDeclaration=try put(byDeclaration,id,initializer);
+ };
+ var initializers:List<Int>=List<Int>[];
+ loop over(modules as file:Int){
+  let module:Module=try lookup<Module>(headers->modules,file);
+  loop over(module->declarations as id:Int){
+   let decl:Declaration=try lookup<Declaration>(headers->declarations,id);
+   branch when{decl->kind==4||decl->kind==5=>{
+    let index:Int=try get(byDeclaration,id);
+    try require(index>=0,span,"missing runtime initializer");
+    initializers=initializers->append(index);
+   },else=>unit};
+  };
+ };
  Result<Initialization,Diagnostic>::Ok(Initialization{modules:modules,initializers:initializers})
 };

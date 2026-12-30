@@ -38,25 +38,80 @@ let global:Function(SemanticProject,Native,Int,Span):Result<Int,Diagnostic>=func
  let symbol:Symbol=try lookup<Symbol>(semantic->state->symbols,symbolId);let declaration:Int=try present(symbol->declaration,span,"global source declaration");let cell:Int=try get(plan->globalSymbols,symbolId);try require(cell>=0,span,"missing native global symbol");let value:Global=try lookup<Global>(plan->globals,cell);
  try require(value->declaration==declaration&&value->valueType==symbol->valueType&&(try get(plan->globalDeclarations,declaration))==cell,span,"global alias identity");Result<Int,Diagnostic>::Ok(cell)
 };
-// Independently inspect each plan table after concrete/source correspondence.
+// Prove the selected order from the resolved introductions, independently
+// of the planner's adjacency lists, heap, and the type checker's DFS order.
+let verifyModules:Function(Headers,Int,List<Int>,Span):Result<Unit,Diagnostic>=function(headers:Headers,entryFile:Int,modules:List<Int>,span:Span):Result<Unit,Diagnostic>{
+ var rank:Map=create();var index:Int=0;
+ loop over(modules as file:Int){
+  let module:Module=try lookup<Module>(headers->modules,file);
+  try require(!module->standard&&(try get(rank,file))<0,span,"runtime module membership");
+  rank=try put(rank,file,index);index=index+1;
+ };
+ try require((try get(rank,entryFile))>=0,span,"missing runtime entry module");
+
+ // Every dependency must occur earlier. Conversely, every non-entry file
+ // must have a later user. Following users must therefore end at the entry,
+ // ruling out disconnected subgraphs even when their own order is valid.
+ var used:Map=create();var latest:Map=create();
+ loop over(headers->names->pages->append(headers->names->tail) as page:List<Introduction>){loop over(page as name:Introduction){
+  branch when{!name->imported=>{continue;},else=>unit};
+  let owner:Int=try get(rank,name->file);
+  branch when{owner<0=>{continue;},else=>unit};
+  let target:Int=(try lookup<Declaration>(headers->declarations,name->declaration))->file;
+  branch when{(try lookup<Module>(headers->modules,target))->standard=>{continue;},else=>unit};
+  let dependency:Int=try get(rank,target);
+  try require(dependency>=0&&dependency<owner,span,"runtime module dependency order");
+  used=try put(used,target,1);
+  branch when{dependency>(try get(latest,name->file))=>{latest=try put(latest,name->file,dependency);},else=>unit};
+ };};
+
+ // A file becomes eligible just after its last dependency. No smaller
+ // unprocessed path may already have been eligible at the selected rank.
+ index=0;var first:Int=0;
+ loop over(modules as file:Int){
+  try require(file==entryFile||(try get(used,file))>=0,span,"unreachable runtime module");
+  var candidate:Int=first;
+  loop while(candidate<file){
+   let position:Int=try get(rank,candidate);
+   branch when{position>index=>{
+    try require((try get(latest,candidate))>=index,span,"runtime module initialization order");
+   },candidate==first=>{first=first+1;},else=>unit};
+   candidate=candidate+1;
+  };
+  branch when{file==first=>{first=first+1;},else=>unit};
+  index=index+1;
+ };
+ Result<Unit,Diagnostic>::Ok(unit)
+};
+
 public let verifyInitialization:Function(Native,Int,List<Int>,List<Int>):Result<Unit,Diagnostic>=function(plan:Native,entryFile:Int,actualModules:List<Int>,actualInitializers:List<Int>):Result<Unit,Diagnostic>{
  let headers:Headers=plan->concrete->types->headers;let span:Span=Span{start:0,end:0,line:1,column:1};
- // Reconstruct entry dependency closure by repeated edge propagation, independently
- // from the producer's queue. Type-only and unused imports are included.
- var reachable:Map=try put(create(),entryFile,1);var changed:Bool=true;
- loop while(changed){changed=false;loop over(headers->names->pages->append(headers->names->tail) as page:List<Introduction>){loop over(page as name:Introduction){branch when{name->imported&&(try get(reachable,name->file))>=0=>{
-  let target:Int=(try lookup<Declaration>(headers->declarations,name->declaration))->file;branch when{(try get(reachable,target))<0=>{reachable=try put(reachable,target,1);changed=true;},else=>unit};
- },else=>unit};};};};
- var modules:List<Int>=List<Int>[];var initializers:List<Int>=List<Int>[];
- loop over(headers->order as file:Int){let module:Module=try lookup<Module>(headers->modules,file);branch when{module->standard||(try get(reachable,file))<0=>{continue;},else=>unit};modules=modules->append(file);
-  loop over(module->declarations as declaration:Int){let declared:Declaration=try lookup<Declaration>(headers->declarations,declaration);branch when{declared->kind!=4&&declared->kind!=5=>{continue;},else=>unit};
-   var match:Int= -1;var id:Int=0;loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
-    let isInitializer:Bool=branch on instance->body->functionOwner{Parent::None=>true,Parent::Some(value:Int)=>false};let sameDeclaration:Bool=branch on instance->body->declaration{Parent::Some(value:Int)=>value==declaration,Parent::None=>false};
-    branch when{isInitializer&&sameDeclaration&&instance->key->bindings->length()==0=>{try require(match<0,span,"duplicate initializer instance");match=id;},else=>unit};id=id+1;
-   };};try require(match>=0,span,"missing module initializer");initializers=initializers->append(match);
+ try verifyModules(headers,entryFile,actualModules,span);
+
+ // Inspect concrete bodies directly, without trusting the initializer table.
+ var instances:Map=create();var id:Int=0;
+ loop over(plan->concrete->instances->pages->append(plan->concrete->instances->tail) as page:List<Instance>){loop over(page as instance:Instance){
+  let isInitializer:Bool=branch on instance->body->functionOwner{Parent::None=>true,Parent::Some(value:Int)=>false};
+  branch when{isInitializer&&instance->key->bindings->length()==0=>{
+   let source:Int=try present(instance->body->declaration,span,"initializer identity");
+   try require((try get(instances,source))<0,span,"duplicate initializer instance");
+   instances=try put(instances,source,id);
+  },else=>unit};
+  id=id+1;
+ };};
+ var position:Int=0;
+ loop over(actualModules as file:Int){
+  let module:Module=try lookup<Module>(headers->modules,file);
+  loop over(module->declarations as declaration:Int){
+   let declared:Declaration=try lookup<Declaration>(headers->declarations,declaration);
+   branch when{declared->kind!=4&&declared->kind!=5=>{continue;},else=>unit};
+   let match:Int=try get(instances,declaration);
+   try require(declared->file==file&&match>=0,span,"missing module initializer");
+   try require(position<actualInitializers->length()&&(try atList<Int>(actualInitializers,position))==match,span,"runtime initializer order");
+   position=position+1;
   };
  };
- try require(same(modules,actualModules)&&same(initializers,actualInitializers),span,"runtime module initialization order");
+ try require(position==actualInitializers->length(),span,"runtime initializer count");
  Result<Unit,Diagnostic>::Ok(unit)
 };
 public let verify:Function(SemanticProject,Project,Native):Result<Unit,Diagnostic>=function(semantic:SemanticProject,source:Project,plan:Native):Result<Unit,Diagnostic>{

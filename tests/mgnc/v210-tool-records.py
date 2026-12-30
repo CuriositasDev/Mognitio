@@ -55,6 +55,22 @@ def main():
     rejected(lambda: analysis(("syntax", "T", "1", "0", "1", "1", "0"), "syntax", "src/z.mgn"))
     rejected(lambda: analysis(("checked", *table), "syntax", "src/z.mgn"))
 
+    aliases = {"000.mgn": "src/z.mgn", "001.mgn": "src/a\\b.mgn"}
+    batch = ("syntax", "F", "0", "000.mgn", "F", "1", "001.mgn")
+    result = {"tokens": {name: [] for name in files}, "diagnostics": [], "complete": False}
+
+    def recover(fields):
+        reply = Reply("analysis", fields)
+        validate(reply, "syntax-batch", None)
+        project(reply, aliases, files, result, profile="syntax-batch")
+
+    recover((*batch, "T", "1", "1", "5", "0", "0"))
+    assert result["tokens"]["src/a\\b.mgn"] == [[1, 5, 0, 0]]
+    rejected(lambda: recover(batch[:-3]))
+    rejected(lambda: recover(("syntax", *batch[4:], *batch[1:4])))
+    rejected(lambda: recover((*batch, "T", "2", "0", "1", "0", "0")))
+    rejected(lambda: recover(("checked", *batch[1:])))
+
     prefix = ("checked", "P", "app", "App", *table)
     # A reference may precede its target declaration, but must resolve by EOF.
     records = (*prefix, "R", "0", "0", "1", "1", "4", "S", "1", "4", "9", "let", "value", "Int")

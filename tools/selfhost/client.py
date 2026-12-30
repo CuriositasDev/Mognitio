@@ -14,6 +14,7 @@ MAX_REQUEST = 8192
 MAX_REPLY = 64 * 1024 * 1024
 MAX_PACKET = 128 * 1024
 MAX_DIAGNOSTIC = 64 * 1024
+ANALYSIS_PROFILES = ("syntax", "syntax-batch", "analysis", "diagnostics", "index", "inspect")
 
 
 class WorkerError(Exception):
@@ -73,8 +74,8 @@ def validate(reply, profile, stage):
             start, end, line, column = (decimal(v, 999999999) for v in fields[index:index+4])
             if end < start or not line or not column:
                 raise WorkerError("Invalid diagnostic span")
-    elif reply.status == "analysis" and profile in ("syntax", "analysis", "diagnostics", "index", "inspect"):
-        allowed = ("syntax",) if profile == "syntax" else ("checked", "partial")
+    elif reply.status == "analysis" and profile in ANALYSIS_PROFILES:
+        allowed = ("syntax",) if profile in ("syntax", "syntax-batch") else ("checked", "partial")
         if not fields or fields[0] not in allowed:
             raise WorkerError("Invalid analysis completion state")
     elif reply.status == "plan" and profile == "tests":
@@ -130,9 +131,9 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
             guard=None):
     if not re.fullmatch("[0-9a-f]{64}", build):
         raise ValueError("Invalid compiler identity")
-    if profile not in ("identity", "analysis", "diagnostics", "syntax", "index", "inspect", "tests", "build", "suite", "application"):
+    if profile not in ("identity", *ANALYSIS_PROFILES, "tests", "build", "suite", "application"):
         raise ValueError("Unsupported worker profile")
-    if (bool(generation) != (profile in ("analysis", "diagnostics", "syntax", "index", "inspect"))
+    if (bool(generation) != (profile in ANALYSIS_PROFILES)
             or (on_application is not None) != (profile == "application")
             or bool(path) != (profile != "identity") or (on_ready is not None) != (profile in ("build", "suite"))):
         raise ValueError("Incorrect worker request fields")

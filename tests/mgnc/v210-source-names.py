@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -13,7 +14,9 @@ sys.path.insert(0, str(ROOT / "tools/lsp"))
 import snapshot
 from server import Server
 from tools.selfhost import mcp_query, mcp_server
+from tools.selfhost import analysis
 from tools.selfhost.analysis import snapshot_file
+from tools.selfhost.client import Reply
 
 
 class SourceNames(unittest.TestCase):
@@ -27,6 +30,32 @@ class SourceNames(unittest.TestCase):
         self.good.write_text("namespace Sample;\n")
         self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, self.fd)
+
+    def test_syntax_recovery_prioritizes_open_text_and_preserves_input_errors(self):
+        opened = self.good.with_name("z.mgn")
+        opened.write_text("namespace Sample;\n")
+        current = snapshot.discover(str(self.root), {snapshot.uri_from_path(opened): {"text": "edited"}})
+        calls = []
+
+        def request(compiler, build, profile, **kwargs):
+            calls.append((profile, kwargs["timeout"]))
+            if profile == "analysis":
+                return Reply("diagnostic", ("2", str(kwargs["path"]), "manifest", "hash mismatch",
+                                            "1", "0", "1", "1", "1", "", "", ""))
+            if len(calls) == 2:
+                self.assertEqual((kwargs["path"] / "000.mgn").read_text(), "edited")
+                return Reply("analysis", ("syntax", "F", "0", "000.mgn", "T", "0", "0", "6", "1", "0"))
+            raise TimeoutError()
+
+        with patch.object(analysis, "request", request):
+            result = analysis.analyze("compiler", "build", 1, self.root / "job", current)
+        self.assertEqual([name for name, _ in calls], ["analysis", "syntax-batch", "syntax-batch"])
+        self.assertGreater(calls[0][1], calls[1][1])
+        self.assertGreaterEqual(calls[1][1], calls[2][1])
+        self.assertTrue(result["truncated"])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["diagnostics"][0]["path"], "mognitio.toml")
+        self.assertEqual(result["tokens"], {"src/z.mgn": [[0, 6, 1, 0]], "src/main.mgn": []})
 
     def test_extension_only_and_distinct_backslash_paths(self):
         values = {"src/.mgn": "namespace Dot;", "src/a\\b.mgn": "namespace Literal;",

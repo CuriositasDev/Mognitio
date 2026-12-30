@@ -183,6 +183,24 @@ public let single:Function(String):Result<ProjectInput,InputError>=function(path
  Result<ProjectInput,InputError>::Ok(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,
  sources:List<SourceUnit>[SourceUnit{owner:"",path:path,displayPath:path,relativePath:path,expectedNamespace:"",text:text}]})
 };
+// Syntax recovery is isolated from project resolution. The host supplies
+// a flat directory of numbered copies from one already captured generation.
+public let syntaxBatch:Function(String):Result<ProjectInput,InputError>=function(path:String):Result<ProjectInput,InputError>{
+ let entries:List<DirectoryEntry>=branch on readDirectory(path){
+  Result<List<DirectoryEntry>,IoError>::Ok(values:List<DirectoryEntry>)=>values,
+  Result<List<DirectoryEntry>,IoError>::Err(error:IoError)=>{return Result<ProjectInput,InputError>::Err(fromIo(error));}};
+ var sources:List<SourceUnit>=List<SourceUnit>[];
+ loop over(entries as entry:DirectoryEntry){
+  let file:String=try join(path,entry->name);
+  let info:PathInfo=try inspect(file);
+  branch when{!regular(entry->kind)||!regular(info->kind)||!ends(entry->name,".mgn")=>{
+   return Result<ProjectInput,InputError>::Err(failure(2,file,"io","invalid syntax input"));
+  },else=>unit};
+  let text:String=try read(file,false);try stable(file,info->identity);
+  sources=sources->append(SourceUnit{owner:"",path:file,displayPath:entry->name,relativePath:entry->name,expectedNamespace:"",text:text});
+ };
+ Result<ProjectInput,InputError>::Ok(ProjectInput{name:"",identities:List<FileIdentity>[],manifestPath:"",manifestText:"",rootNamespace:"",entry:0,sources:sources})
+};
 let load:Function(String,Bool):Result<ProjectInput,InputError>=function(path:String,requireEntry:Bool):Result<ProjectInput,InputError>{
  let manifestInfo:PathInfo=try inspect(path);
  branch when{!regular(manifestInfo->kind)=>{return Result<ProjectInput,InputError>::Err(failure(2,path,"io","manifest must be a regular file without a symlink"));},else=>unit};

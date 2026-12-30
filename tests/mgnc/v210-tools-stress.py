@@ -111,6 +111,22 @@ def exercise(compiler, build, directory, count, report_path):
         report["dependency_tokens"] = token_count
         assert result["complete"] and not result["diagnostics"] and token_count == 32 * count, report
         assert result["tokens"][tail][-1][1] <= len(sources[tail].encode())
+        # An unsaved tail edit invalidates the pin. The manifest diagnostic
+        # must reach the editor even with many more closed files than open ones.
+        edited = dict(sources)
+        edited[tail] += "public let broken:Int=;\n"
+        begin = len(metrics)
+        started = time.monotonic()
+        dirty = analysis.analyze(compiler, build, 2, directory / "lsp-dirty", {
+            "root": str(root), "manifest": manifest, "sources": edited, "open": [tail, "src/app.mgn"]})
+        report["lsp_dirty_seconds"] = time.monotonic() - started
+        report["lsp_dirty_requests"] = len(metrics) - begin
+        assert not dirty["complete"] and dirty["diagnostics"][0]["path"] == "mognitio.toml"
+        assert "SHA-256 mismatch" in dirty["diagnostics"][0]["message"]
+        assert any(row["path"] == tail for row in dirty["diagnostics"])
+        assert dirty["tokens"][tail] and dirty["tokens"]["src/app.mgn"]
+        assert report["lsp_dirty_requests"] <= 2 + (count - 1 + analysis.SYNTAX_BATCH - 1) // analysis.SYNTAX_BATCH
+        assert report["lsp_dirty_seconds"] < 10
         diagnostics = mcp_query.query(fd, compiler, build, "diagnostic.list", {})
         assert diagnostics["complete"] and not diagnostics["truncated"] and diagnostics["data"]["diagnostics"] == []
         # A successful diagnostics request has no T records or file table.

@@ -7,7 +7,7 @@ parser=argparse.ArgumentParser();parser.add_argument('--seed',type=Path,required
 root=Path(__file__).resolve().parents[2];out=args.output.resolve();out.mkdir(parents=True,exist_ok=False);project=out/'project';sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
 for module in ['Data','IntMap','WholeFrameData']:shutil.copytree(root/'compiler/mgnc/src'/module,project/'src'/module)
 (project/'mognitio.toml').write_text('[project]\nname="mgnc"\nroot_namespace="Mgnc"\n')
-text=(root/'compiler/mgnc/src/WholeMachineCheck/verify.mgn').read_text();helpers=text[text.index('// This index is local'):text.index('public let verify:Function(Native,Code)')];(out/'tested-helpers.mgn').write_text(helpers)
+text=(root/'compiler/mgnc/src/WholeMachineCheck/verify.mgn').read_text();helpers=text[text.index('// This index is local'):text.index('public let verifyMode:Function(Native,Code,Mode)')];(out/'tested-helpers.mgn').write_text(helpers)
 prefix=r'''namespace Mgnc;
 use Mgnc\Data\{Paged,Diagnostic,empty,push,lookup,number};
 use Mgnc\WholeFrameData\{Point};

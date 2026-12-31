@@ -71,6 +71,29 @@ class SourceNames(unittest.TestCase):
             except StopIteration as done:
                 return done.value
 
+    def test_unavailable_document_clears_stale_results_without_an_empty_worker(self):
+        uri = self.good.as_uri()
+        for root in (str(self.root), None):
+            with self.subTest(root=root):
+                server = Server.__new__(Server)
+                server.root, server.state, server.generation = root, "running", 2
+                server.documents = {uri: {"version": 2, "text": None}}
+                server.dirty, server.prepared, server.retiring = True, None, []
+                server.published, server.refresh = {uri}, False
+                server.token_cache = {uri: [1]}
+                server.send = Mock()
+                server.start_worker = Mock(side_effect=AssertionError("empty syntax worker"))
+                server.run_analysis()
+                server.run_analysis()
+                server.advance_projection()
+                server.start_worker.assert_not_called()
+                self.assertFalse(server.dirty)
+                self.assertEqual(server.token_cache, {})
+                self.assertFalse(server.result["tokens"])
+                messages = [c.args[0] for c in server.send.call_args_list]
+                self.assertIn("window/showMessage", [m["method"] for m in messages])
+                self.assertEqual(messages[-1]["params"], {"uri": uri, "version": 2, "diagnostics": []})
+
     def test_worker_startup_and_projection_share_deadline(self):
         # A slow launch must not give the supervisor a later deadline than
         # the native worker. Use a completed process and a deterministic clock.
@@ -78,7 +101,10 @@ class SourceNames(unittest.TestCase):
         server = NativeServer.__new__(NativeServer)
         server.state, server.dirty, server.retiring = "running", True, []
         server.generation = 1
-        server.prepared = {"root": None, "sources": {}}
+        # A project with no sources still needs a manifest check.
+        server.prepared = {"root": str(self.root), "manifest": "invalid", "sources": {}}
+        server.wake_fd = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
+        self.addCleanup(os.close, server.wake_fd)
         server.scratch = self.directory
         server.payload, server.compiler = self.root, "compiler"
         server.identity = {"build": "build"}
@@ -95,6 +121,7 @@ class SourceNames(unittest.TestCase):
             server.run_analysis()
             server.readers[0].join(timeout=2)
             self.assertFalse(server.readers[0].is_alive())
+            self.assertEqual(os.eventfd_read(server.wake_fd), 1)
             self.assertEqual(server.worker[2], 50.0)
             server.memory, server.pending, server.result = Mock(), {}, None
             server.advance_projection = Mock()

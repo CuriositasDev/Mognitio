@@ -58,7 +58,8 @@ def _file_info(path, *, retain=False):
         with path.open("rb") as stream:
             checksum = hashlib.sha256()
             size = 0
-            buffer = bytearray(min(attributes.st_size, 8 * 1024 * 1024))
+            # Reuse a cache-sized buffer for each pass over the compiler.
+            buffer = bytearray(min(attributes.st_size, 256 * 1024))
             view = memoryview(buffer)
             while count := stream.readinto(buffer):
                 checksum.update(view[:count])

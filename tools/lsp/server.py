@@ -31,6 +31,7 @@ from projection import diagnostics_steps
 class Server:
     editor_profiles = ()
     readers = ()
+    wake_fd = None
 
     def __init__(self, payload, identity):
         self.payload, self.identity = payload, identity
@@ -322,6 +323,11 @@ class Server:
         self.snapshot = snapshot
         for uri, reason in snapshot.get("unavailable", {}).items():
             self.notify("window/showMessage", {"type": 2, "message": reason + ": " + uri})
+        # Standalone recovery has nothing to parse if all open texts were
+        # rejected. Still publish this version and clear previous results.
+        if snapshot["root"] is None and not snapshot["sources"]:
+            self.accept({"diagnostics": [], "tokens": {}, "complete": not snapshot.get("unavailable")})
+            return
         generation = self.generation
         # Launch, communication and projection consume one generation budget.
         deadline = time.monotonic() + 10
@@ -336,6 +342,9 @@ class Server:
                 if cleanup is not None:
                     cleanup()
             self.events.put((process, generation, stdout, stderr))
+            # Queue first. One notification can cover several completed readers.
+            if self.wake_fd is not None:
+                os.eventfd_write(self.wake_fd, 1)
         reader = threading.Thread(target=communicate, daemon=True)
         reader.start()
         self.readers = tuple(t for t in self.readers if t.is_alive()) + (reader,)
@@ -462,11 +471,16 @@ class Server:
 
     def run(self):
         try:
+            self.wake_fd = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
+            self.selector.register(self.wake_fd, selectors.EVENT_READ, "analysis")
             while True:
                 ready = self.prepared is not None or self.projection or (self.result is not None and self.pending)
                 for key, _ in self.selector.select(0 if ready else 0.025):
                     if key.data == "parent":
                         return 1
+                    if key.data == "analysis":
+                        os.eventfd_read(self.wake_fd)
+                        continue
                     data = os.read(0, 65536)
                     if not data:
                         self.framer.eof()
@@ -484,6 +498,9 @@ class Server:
             finally:
                 if self.parent_fd is not None:
                     os.close(self.parent_fd)
+                if self.wake_fd is not None:
+                    os.close(self.wake_fd)
+                    self.wake_fd = None
                 self.selector.close()
                 self.memory.close()
 

@@ -157,7 +157,7 @@ def request(compiler, build, profile, *, path="", generation="", timeout=None, o
     parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
     if guard is None:
         guard = Path(__file__).resolve().parents[1] / "lsp/worker_exec.py"
-    launch = [sys.executable, "-I", "-B", str(guard), str(os.getpid()), "--argv0", EXEC_NAME,
+    launch = [sys.executable, "-I", "-B", "-S", str(guard), str(os.getpid()), "--argv0", EXEC_NAME,
               os.path.abspath(compiler)]
     with parent, child, subprocess.Popen(launch, stdin=child, stdout=child,
                                         stderr=subprocess.PIPE, close_fds=True) as process:

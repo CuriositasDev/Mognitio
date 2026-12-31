@@ -30,8 +30,8 @@ class NativeServer(Server):
     def start_worker(self, generation, deadline):
         tools = self.payload / "tools"
         directory = tempfile.TemporaryDirectory(prefix=f"{generation}-", dir=self.scratch.name)
-        command = [sys.executable, "-I", "-B", str(tools / "lsp/worker_exec.py"), str(os.getpid()),
-                   sys.executable, "-I", "-B", str(tools / "selfhost/analysis.py"), str(self.compiler),
+        command = [sys.executable, "-I", "-B", "-S", str(tools / "lsp/worker_exec.py"), str(os.getpid()),
+                   sys.executable, "-I", "-B", "-S", str(tools / "selfhost/analysis.py"), str(self.compiler),
                    self.identity["build"], str(generation), directory.name, str(deadline)]
         try:
             env = dict(os.environ, TMPDIR=directory.name, TEMP=directory.name, TMP=directory.name)

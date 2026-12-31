@@ -394,6 +394,11 @@ class SessionTests(unittest.TestCase):
         session = self.session_path()
         self.replace_install()
         request({"method": "initialized"})
+        # A rootless session only needs a worker once there is text to parse.
+        source = self.project / "open.mgn"
+        source.write_text("namespace App;")
+        request({"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": source.as_uri(), "version": 1, "languageId": "mognitio", "text": source.read_text()}}})
         marker = self.base / "child.pid"
         for _ in range(500):
             if marker.exists() and marker.stat().st_size:

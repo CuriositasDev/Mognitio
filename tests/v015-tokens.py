@@ -86,6 +86,26 @@ class TokenTests(unittest.TestCase):
             next(steps)
         self.assertEqual(done.exception.value, [0, 0, 3, 0, 0])
 
+    def test_completed_tokens_reply_once_in_the_same_turn(self):
+        uri = "file:///a.mgn"
+        server = Server.__new__(Server)
+        server.state, server.generation = "running", 1
+        server.snapshot = {"root": None, "sources": {uri: "let"}}
+        server.mapping, server.modifier_mapping = {10: 0}, {}
+        server.sent = []
+        server.send = server.sent.append
+        server.pending = {1: uri, 2: uri}
+        server.accept({"diagnostics": [], "tokens": {uri: [[0, 3, 10, 0]]}})
+        server.result = server.projection[1]
+        with patch.object(coordinator.time, "monotonic", return_value=1):
+            server.advance_tokens()
+        self.assertEqual(server.pending, {2: uri})
+        self.assertEqual(server.sent[0]["result"], {"resultId": "1", "data": [0, 0, 3, 0, 0]})
+        server.message({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 2}})
+        server.advance_tokens()
+        self.assertEqual([reply["id"] for reply in server.sent], [1, 2])
+        self.assertEqual(server.sent[1]["error"]["code"], -32800)
+
     def test_cache_shared_and_generation_invalidates(self):
         server = Server.__new__(Server)
         server.state, server.generation, server.worker = "running", 1, None

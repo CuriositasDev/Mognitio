@@ -415,11 +415,15 @@ class Server:
             self.token_job = None
             return
         id, uri = next(iter(self.pending.items()))
+        if uri not in self.token_cache:
+            self.convert_tokens(uri)
+        # A completed conversion can answer this turn's request immediately.
+        # Pending work still yields to edits and cancellations between slices.
         if uri in self.token_cache:
-            # One reply per event-loop turn, including cached and empty results.
             self.response(id, {"resultId": str(self.generation), "data": self.token_cache[uri]})
             del self.pending[id]
-            return
+
+    def convert_tokens(self, uri):
         if self.token_job is None or self.token_job[0] != uri:
             path = os.path.relpath(path_from_uri(uri), self.snapshot["root"]) if self.snapshot["root"] else uri
             steps = token_steps(self.snapshot["sources"].get(path, ""),

@@ -13,12 +13,35 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def site_helpers():
+    # Use the same operation bounds as the full verifier. Only the suite
+    # metadata and globals count need small fixture carriers here.
+    text = (ROOT/'compiler/mgnc/src/WholeSiteMachine/sites.mgn').read_text()
+    return text[text.index('public type Bounds='):text.index('let site:Function(')]
+
+
 STUBS = {
+'SuitePlan': r'''namespace Mgnc\SuitePlan;
+use Mgnc\IntMap\{Map};
+public type Suite=product{byLabel:Map;};
+public type Mode=sum{Ordinary;Application;Testing(Suite);};
+''',
+'WholeSiteMachine': r'''namespace Mgnc\WholeSiteMachine;
+use Mgnc\Data\{Diagnostic,Span,lookup};
+use Mgnc\Machine\{Code,Record};
+use Mgnc\WholeNativeData\{Native};
+use Mgnc\SuitePlan\{Mode,Suite};
+use Mgnc\WholeChecks\{require};
+use Mgnc\IntMap\{Map,get};
+use Mgnc\Tables\{atList};
+''' + site_helpers(),
 'WholeChecks': r'''namespace Mgnc\WholeChecks;use Mgnc\Data\{Span,Diagnostic,problem};public let require:Function(Bool,Span,String):Result<Unit,Diagnostic>=function(valid:Bool,span:Span,message:String):Result<Unit,Diagnostic>{branch when{valid=>Result<Unit,Diagnostic>::Ok(unit),else=>Result<Unit,Diagnostic>::Err(problem("internal",span,message))}};''',
 'TypeData': r'''namespace Mgnc\TypeData;use Mgnc\MathValue\{Integer};public type ValueTerm=product{mathematical:Integer;};public type Argument=sum{Type(Int);Value(ValueTerm);};''',
 'WholeIR': r'''namespace Mgnc\WholeIR;use Mgnc\Data\{Paged,Span};use Mgnc\MathValue\{Integer};use Mgnc\TypeData\{Argument};use Mgnc\Syntax\{Parent};public type Origin=product{span:Span;};public type Operation=product{code:String;wide:List<Integer>;arguments:List<Argument>;origin:Origin;unavailable:String;output:Parent;};public type Block=product{operations:List<Operation>;};public type Body=product{blocks:Paged<Block>;};''',
 'WholeConcrete': r'''namespace Mgnc\WholeConcrete;use Mgnc\Data\{Paged};use Mgnc\WholeIR\{Body};public type Instance=product{body:Body;};public type Plan=product{instances:Paged<Instance>;};''',
-'WholeNativeData': r'''namespace Mgnc\WholeNativeData;use Mgnc\Data\{Paged};use Mgnc\WholeIntegerPool\{Constant};use Mgnc\WholeConcrete\{Plan};public type Procedure=product{operationLabels:Paged<List<Int>>;terminatorLabels:Paged<Int>;};public type Native=product{integers:Paged<Constant>;concrete:Plan;procedures:Paged<Procedure>;};''',
+'WholeNativeData': r'''namespace Mgnc\WholeNativeData;use Mgnc\Data\{Paged};use Mgnc\WholeIntegerPool\{Constant};use Mgnc\WholeConcrete\{Plan};public type Procedure=product{operationLabels:Paged<List<Int>>;terminatorLabels:Paged<Int>;};public type Native=product{globals:Paged<Int>;moduleCount:Int;integers:Paged<Constant>;concrete:Plan;procedures:Paged<Procedure>;};''',
 'WholeNativeLookup': r'''namespace Mgnc\WholeNativeLookup;use Mgnc\Data\{Span,Diagnostic};use Mgnc\WholeIntegerPool\{Constant,find};use Mgnc\WholeNativeData\{Native};use Mgnc\MathValue\{Integer};public let integer:Function(Native,Integer,Span):Result<Constant,Diagnostic>=function(plan:Native,value:Integer,span:Span):Result<Constant,Diagnostic>{find(plan->integers,value,span)};''',
 }
 PROBE = r'''namespace Mgnc;
@@ -48,18 +71,18 @@ let checked:Function():Result<Unit,Diagnostic>=function():Result<Unit,Diagnostic
  ops=ops->append(Operation{code:"value-parameter",wide:List<Integer>[],arguments:List<Argument>[Argument::Value(ValueTerm{mathematical:negative})],origin:origin,unavailable:"",output:Parent::Some(0)});ops=ops->append(Operation{code:"integer",wide:List<Integer>[other],arguments:List<Argument>[],origin:origin,unavailable:"",output:Parent::Some(0)});
  let concrete:Plan=Plan{instances:push<Instance>(empty<Instance>(),Instance{body:Body{blocks:push<Block>(empty<Block>(),Block{operations:ops})}})};
  let procedures:Paged<Procedure>=push<Procedure>(empty<Procedure>(),Procedure{operationLabels:push<List<Int>>(empty<List<Int>>(),List<Int>[300,301,302,303,304]),terminatorLabels:push<Int>(empty<Int>(),305)});
- let plan:Native=Native{integers:pool,concrete:concrete,procedures:procedures};try sourceProof(plan);
+ let plan:Native=Native{globals:empty<Int>(),moduleCount:0,integers:pool,concrete:concrete,procedures:procedures};try sourceProof(plan);
  var code:Code=Code{records:empty<Record>(),nextLabel:1000,pending:List<Int>[]};var target:Int=300;
  loop over(List<Integer>[positive,positive,tiny,negative,other] as value:Integer){code=label(code,target);target=target+1;branch when{!fits(value,63,true)=>{code=raw(code,List<Int>[72,184]);code=reference(code,5,900);code=raw(code,List<Int>[72,137,133,208,255,255,255]);},else=>unit};code=try literal(code,plan,value,span);code=raw(code,List<Int>[72,137,133,184,255,255,255]);};code=label(code,305);code=flush(try poolData(code,pool));try machineProof(plan,code);
  // Unavailable constants must retain their direct failure path, even when
  // there is no usable mathematical value or result slot to inspect.
  let unavailable:Operation=Operation{code:"integer",wide:List<Integer>[],arguments:List<Argument>[],origin:origin,unavailable:"unsupported",output:Parent::None};
- let unavailablePlan:Native=Native{integers:empty<Constant>(),concrete:Plan{instances:push<Instance>(empty<Instance>(),Instance{body:Body{blocks:push<Block>(empty<Block>(),Block{operations:List<Operation>[unavailable]})}})},procedures:push<Procedure>(empty<Procedure>(),Procedure{operationLabels:push<List<Int>>(empty<List<Int>>(),List<Int>[300]),terminatorLabels:push<Int>(empty<Int>(),301)})};
+ let unavailablePlan:Native=Native{globals:empty<Int>(),moduleCount:0,integers:empty<Constant>(),concrete:Plan{instances:push<Instance>(empty<Instance>(),Instance{body:Body{blocks:push<Block>(empty<Block>(),Block{operations:List<Operation>[unavailable]})}})},procedures:push<Procedure>(empty<Procedure>(),Procedure{operationLabels:push<List<Int>>(empty<List<Int>>(),List<Int>[300]),terminatorLabels:push<Int>(empty<Int>(),301)})};
  let failed:Code=Code{records:empty<Record>(),nextLabel:1000,pending:List<Int>[]};try machineProof(unavailablePlan,label(jump(label(failed,300),List<Int>[233],2),301));assert rejected(machineProof(unavailablePlan,label(jump(label(failed,300),List<Int>[233],1),301)));assert rejected(machineProof(unavailablePlan,label(raw(jump(label(failed,300),List<Int>[233],2),List<Int>[144]),301)));
  let first:Constant=try lookup<Constant>(pool,0);let second:Constant=try lookup<Constant>(pool,1);assert first->label==256&&second->label==257;
- var changed:Paged<Constant>=try replaceItem<Constant>(pool,0,Constant{value:negative,label:first->label,limbs:first->limbs});assert rejected(sourceProof(Native{integers:changed,concrete:concrete,procedures:procedures}));
- assert rejected(sourceProof(Native{integers:push<Constant>(pool,first),concrete:concrete,procedures:procedures}));
- changed=try replaceItem<Constant>(try replaceItem<Constant>(pool,0,second),1,first);assert rejected(sourceProof(Native{integers:changed,concrete:concrete,procedures:procedures}));
+ var changed:Paged<Constant>=try replaceItem<Constant>(pool,0,Constant{value:negative,label:first->label,limbs:first->limbs});assert rejected(sourceProof(Native{globals:empty<Int>(),moduleCount:0,integers:changed,concrete:concrete,procedures:procedures}));
+ assert rejected(sourceProof(Native{globals:empty<Int>(),moduleCount:0,integers:push<Constant>(pool,first),concrete:concrete,procedures:procedures}));
+ changed=try replaceItem<Constant>(try replaceItem<Constant>(pool,0,second),1,first);assert rejected(sourceProof(Native{globals:empty<Int>(),moduleCount:0,integers:changed,concrete:concrete,procedures:procedures}));
  assert rejected(proof(Constant{value:positive,label:256,limbs:List<Int>[1]},span));assert rejected(proof(Constant{value:positive,label:256,limbs:first->limbs->append(0)},span));assert rejected(proof(Constant{value:positive,label:256,limbs:first->limbs->append(1073741824)},span));
  var index:Int=0;var dataMutation:Bool=false;var targetMutation:Bool=false;var callMutation:Bool=false;var immediateMutation:Bool=false;
  loop over(code->records->pages->append(code->records->tail) as page:List<Record>){loop over(page as record:Record){

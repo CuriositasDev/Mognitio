@@ -233,7 +233,7 @@ their fixed runtime and do not require a host SBCL installation.
 Source development through the checkout launcher requires Linux amd64 with
 glibc 2.34+, SBCL, ASDF, UIOP, and SB-POSIX. No Quicklisp, external compiler,
 assembler, or linker is required for that launcher. Reproducing the packaged
-self-hosted toolchain uses the separate [build requirements](packaging/README.md#build-200).
+self-hosted toolchain uses the separate [build requirements](packaging/README.md#build-210).
 
 Add the compiler checkout's real `bin` directory to PATH. From the compiler
 repository root, this configures the current shell:

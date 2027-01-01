@@ -135,16 +135,17 @@ Or run an example straight from a compiler checkout:
 - **Platform:** Linux amd64. Debian packages and offline bundles support
   Ubuntu 24.04 and 26.04 on amd64. See
   [host requirements](#requirements-and-commands) for their dependencies.
-- **Current release:** [2.0.1](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.1),
-  with arbitrary-precision ordinary integers, editor profile 1, and
-  read-only project tools via `mgn mcp <manifest>`. See the
+- **Current release:** [2.1.0](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.1.0)
+  adds [local source dependencies](#local-source-dependencies-in-210).
+  Applications can share a library without renaming its namespace. Each
+  application pins the library version and the SHA-256 of every source file.
+  See the [2.1.0 build guide](https://github.com/CuriositasDev/Mognitio/blob/v2.1.0/packaging/README.md#build-210)
+  to reproduce the toolchain.
+- **Upgrading:** 2.1.0 retains arbitrary-precision ordinary integers, editor
+  profile 1, and read-only project tools via `mgn mcp <manifest>`. Review the
   [integer migration guide](COMPATIBILITY.md#ordinary-integers-in-200)
-  before moving a project from 1.x, and the
-  [2.0.1 build guide](https://github.com/CuriositasDev/Mognitio/blob/v2.0.1/packaging/README.md#build-201) to reproduce the toolchain.
-- **In development:** [2.1.0](packaging/README.md#build-210) adds
-  [local source dependencies](#local-source-dependencies-in-210) with explicit
-  namespace roots and per-file content checks.
-- **Previous release:** [2.0.0](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.0).
+  when moving from 1.x. Restart the language server after upgrading.
+- **Previous release:** [2.0.1](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.1).
 - **Compatibility:** backward source compatibility is guaranteed within
   each major version series from 1.0.0 onward; see the
   [compatibility policy](COMPATIBILITY.md).
@@ -170,9 +171,10 @@ Or run an example straight from a compiler checkout:
 
 **Checking the claims**
 
-- [Current release](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.0.1):
-  published 2.0.1 release and distribution artifacts.
-- [Previous release verification](verification/v1.9.0-release.md): native
+- [2.1.0 release](https://github.com/CuriositasDev/Mognitio/releases/tag/v2.1.0)
+  includes the signed manifest, Debian package, offline bundle, and links to
+  the signing and upgrade checks.
+- [1.9 verification record](verification/v1.9.0-release.md) covers native
   package qualification and distribution for 1.9.0.
 - [1.8 verification record](verification/v1.8.0-release.md): the historical
   bootstrap and distribution baseline for 1.8.
@@ -231,7 +233,7 @@ their fixed runtime and do not require a host SBCL installation.
 Source development through the checkout launcher requires Linux amd64 with
 glibc 2.34+, SBCL, ASDF, UIOP, and SB-POSIX. No Quicklisp, external compiler,
 assembler, or linker is required for that launcher. Reproducing the packaged
-self-hosted toolchain uses the separate [build requirements](packaging/README.md#build-200).
+self-hosted toolchain uses the separate [build requirements](packaging/README.md#build-210).
 
 Add the compiler checkout's real `bin` directory to PATH. From the compiler
 repository root, this configures the current shell:
